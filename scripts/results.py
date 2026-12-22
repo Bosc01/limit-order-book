@@ -9,7 +9,9 @@
 
 A batch directory holds NAME-I.json runs written by scripts/bench_report.sh,
 builds.txt (name, engine, and commit of each entry), and optionally
-notes.txt (an entry name, a space, then a description of that entry).
+notes.txt (an entry name, a space, then a description of that entry). A
+gateway batch, from scripts/gateway_load.sh, holds gateway.jsonl and
+machine.json in place of the NAME-I.json files.
 Every number between "BEGIN generated" and "END generated" in those files
 comes from these files.
 """
@@ -252,7 +254,99 @@ def progression(batch):
     return "\n".join(lines) + "\n"
 
 
-BLOCKS = {"headline": headline, "operations": operations,
+# --- gateway load batches ---------------------------------------------------
+
+def gateway_load(batch):
+    d = batch_dir(batch)
+    rows = [json.loads(x) for x in (d / "gateway.jsonl").read_text().splitlines()]
+    if not rows or any(r["resting_after"] != 0 for r in rows):
+        sys.exit(f"{d}: no runs, or orders left resting after a disconnect")
+    notes = {}
+    if (d / "notes.txt").exists():
+        for line in (d / "notes.txt").read_text().splitlines():
+            name, _, text = line.partition(" ")
+            notes[name] = text.strip()
+    builds = [line.split() for line in (d / "builds.txt").read_text().splitlines()]
+    return rows, builds, notes, json.loads((d / "machine.json").read_text())
+
+
+# Closed loop is judged on orders/s; open loop, where the rate is fixed, on
+# p99 from the scheduled send time. A p99 of null fell among orders never
+# answered, which is slower than any number.
+def gateway_values(rows, name, point):
+    loop, clients, rate = point
+    key = "ops_per_s" if loop == "closed" else "p99_us"
+    xs = [r[key] for r in rows
+          if (r["entry"], r["loop"], r["clients"], r.get("rate")) == (name, loop, clients, rate)]
+    return [math.inf if x is None else x for x in xs]
+
+
+def gateway_range(loop, xs):
+    def show(x):
+        return ("unanswered" if x == math.inf else f"{x:,.0f}" if loop == "closed"
+                else f"{x:,.1f} us")
+    return f"{show(statistics.median(xs))} ({show(min(xs))} to {show(max(xs))})"
+
+
+def gateway_verdict(loop, b, c):
+    if loop == "open":
+        b, c = [-x for x in b], [-x for x in c]
+    if min(c) > max(b):
+        return "better"
+    if max(c) < min(b):
+        return "worse"
+    return "ranges overlap"
+
+
+# Each batch compares its first entry with its last. A change meets the rule
+# when every run beats every run of the build before it at each closed-loop
+# point of 8 clients or more, where throughput levels off, and no point of
+# either kind is worse by the same test.
+def gateway(*batches):
+    table = [
+        "| batch | change | load | before | after | verdict |",
+        "|---|---|---|---|---|---|",
+    ]
+    conditions, rules, total = [], [], 0
+    for batch in batches:
+        rows, builds, notes, m = gateway_load(batch)
+        total += len(rows)
+        before, after = builds[0][0], builds[-1][0]
+        points = list(dict.fromkeys((r["loop"], r["clients"], r.get("rate")) for r in rows))
+        verdicts = {}
+        for point in points:
+            loop, clients, rate = point
+            b = gateway_values(rows, before, point)
+            what = (f"{clients} clients, orders/s" if loop == "closed" else
+                    f"{rate:,} orders/s offered, p99")
+            cells = ["", ""]
+            if before != after:
+                c = gateway_values(rows, after, point)
+                verdicts[point] = gateway_verdict(loop, b, c)
+                cells = [gateway_range(loop, c), verdicts[point]]
+            table.append(f"| `{batch}` | {notes.get(after, '')} | {what} | "
+                         f"{gateway_range(loop, b)} | {cells[0]} | {cells[1]} |")
+        if verdicts:
+            plateau = [v for (loop, n, _), v in verdicts.items() if loop == "closed" and n >= 8]
+            met = (plateau and all(v == "better" for v in plateau)
+                   and "worse" not in verdicts.values())
+            rules.append(f"* `{batch}`: {'meets' if met else 'does not meet'} the rule for "
+                         "keeping a change.")
+        where = (f"virtual machine ({m['virtualization']})"
+                 if m["virtualization"] not in (None, "none") else
+                 "virtualization not detected")
+        host = f"; host: {m['host']}" if m["host"] else ""
+        loads_1m = [r["load_average_1m"] for r in rows]
+        commits = ", ".join(f"{name} `{commit}`" for name, _, commit in builds)
+        conditions.append(
+            f"* `{batch}`: {commits}; {m['cpu'] or 'unknown CPU'}, {m['logical_cpus']} logical "
+            f"CPUs, {m['kernel']}, {where}{host}; {m['duration_s']:g} s per run after "
+            f"{m['warmup_s']:g} s warmup; load average {min(loads_1m):.2f} to {max(loads_1m):.2f}.")
+    return "\n".join(table + [""] + rules + conditions + [
+        f"* Resting orders after disconnect: 0 in all {total} runs."]) + "\n"
+
+
+BLOCKS = {"headline": headline, "operations": operations, "gateway": gateway,
           "attempts": attempts, "progression": progression}
 BLOCK = re.compile(r"(<!-- BEGIN generated: (?P<args>[^>]*?) -->\n)(?P<body>.*?)"
                    r"(<!-- END generated -->)", re.S)

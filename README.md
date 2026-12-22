@@ -187,7 +187,7 @@ the previous engine; "ranges overlap" marks the others.
 
 ## Verification
 
-425 GoogleTest cases, the suite CI runs on Linux, on macOS, and under UBSan.
+433 GoogleTest cases, the suite CI runs on Linux, on macOS, and under UBSan.
 llvm-cov measures 97.4% line and 98.9% function coverage over the engines,
 the wire protocol, and the gateway's order handling
 (`results/coverage-2026-10-28.txt`). The socket loop in `net/gateway.cpp` is
@@ -228,6 +228,9 @@ not in the test binary; `scripts/net_smoke.sh` exercises it, unmeasured.
 * `scripts/net_smoke.sh` runs the gateway, a UDP subscriber, and a
   1000-order burst, and checks that every order is acknowledged and the feed
   has no sequence gaps.
+* The open-loop load client is tested against a scripted peer: a stall is
+  charged to every order that was due during it, and orders never sent or
+  never answered are counted, not dropped from the percentiles.
 * Two semantic bugs were found after the first version. Both have regression
   tests in all six indexed engines. STP fired between unrelated orders that
   both left the owner id at its default (owner 0 is now exempt), and a
@@ -285,14 +288,15 @@ unless a copy is in `third_party/`.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 
-./build/lob_tests                            # 425 tests
+./build/lob_tests                            # 433 tests
 ./build/bench final                          # one run of the final engine
 ./build/bench naive                          # the reference engine
 ./scripts/bench_report.sh mine final=build   # five runs saved under results/mine/
 python3 scripts/results.py readme            # regenerate the tables from results/
 ./scripts/profile.py                         # sample the untimed pass (macOS)
 ./scripts/net_smoke.sh build                 # gateway, feed, and client end to end
-./scripts/gateway_load.sh build              # 1 to 128 clients, writes results/gateway_load.md
+./scripts/gateway_load.sh mygw final=build   # closed and open loop load, runs saved under results/mygw/
+./scripts/gateway_profile.sh myprof build    # Linux: flame graph, time by stage, system call counts
 
 # sanitizers apply to the test binary only
 cmake -B build-san -DLOB_SANITIZE=address,undefined
@@ -314,7 +318,8 @@ engines/       naive_book.hpp (reference) and book_v1.hpp .. book_v5.hpp
 bench/         harness: clock, workload, stats, allocation counter, driver
 net/           protocol.hpp, framing.hpp, gateway, order_client, feed_client
 tests/         typed, differential, property, and fuzz suites
-scripts/       bench_report.sh, results.py, profile.py, net_smoke.sh, gateway_load.sh
+scripts/       bench_report.sh, results.py, profile.py, net_smoke.sh,
+               gateway_load.sh, gateway_profile.sh, gateway_stages.py
 docs/          benchmarks.md
 results/       one directory of JSON runs per batch, profiles, earlier CSVs
 ```

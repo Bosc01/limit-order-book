@@ -1,31 +1,47 @@
 #!/bin/bash
-# Gateway load test. For each client count, RUNS runs, each against a fresh
-# gateway: order_client --clients N drives the seeded --auto mix closed loop
-# over N persistent connections (WARMUP seconds, then DURATION measured).
-# After the clients disconnect, the gateway must report zero resting orders,
-# having canceled each connection's orders as it dropped; any other count
-# fails the script. Writes medians, every run, and the machine to
-# results/gateway_load.md.
-# Usage: scripts/gateway_load.sh [build-dir]   (RUNS=5 WARMUP=1 DURATION=5)
-# Inside a VM, set HOST_NOTE to describe the host the guest cannot see.
+# One batch of gateway load runs, every run kept:
+#   results/BATCH/gateway.jsonl  one line per run, as the client printed it
+#   results/BATCH/builds.txt     name, "gateway", and commit of each entry
+#   results/BATCH/machine.json   machine, compiler, settings, start time
+# Each entry is NAME=BUILD_DIR. Each load point runs RUNS times per entry,
+# interleaved (A B, then B A, ...), always against a fresh gateway:
+#   closed loop at each count in CLIENTS, one order in flight per client
+#   open loop at each rate in RATES (orders/s in total) over OPEN_CLIENTS
+# One client build drives every entry: CLIENT, or the first entry's. After
+# the clients disconnect the gateway must report zero resting orders, having
+# canceled each connection's orders as it dropped; any other count fails the
+# script. No feed subscriber runs. Add results/BATCH/notes.txt (an entry
+# name, a space, a description) to name the change in the README table.
+#   scripts/gateway_load.sh gateway-base before=build
+#   scripts/gateway_load.sh gateway-try-x before=../old/build after=build
+# RUNS (5), WARMUP (1), DURATION (5), CLIENTS, RATES and OPEN_CLIENTS
+# override the defaults. In a VM, set HOST_NOTE to describe the host.
 set -eu
-BUILD="${1:-build}"
+[ $# -ge 2 ] || { sed -n 2,21p "$0"; exit 1; }
+BATCH="$1"; shift
 RUNS="${RUNS:-5}"
-WARMUP="${WARMUP:-1}"
-DURATION="${DURATION:-5}"
-CLIENTS="1 8 32 128"
+export WARMUP="${WARMUP:-1}" DURATION="${DURATION:-5}"
+CLIENTS="${CLIENTS-1 8 32 128}"
+RATES="${RATES-25000 40000 60000}"
+OPEN_CLIENTS="${OPEN_CLIENTS:-32}"
 SEED=42
 PORT=9131
 UDP_PORT=9132
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$DIR"
-OUT="results/gateway_load.md"
+OUT="results/$BATCH"
+[ ! -e "$OUT" ] || { echo "$OUT already exists; choose a new batch name"; exit 1; }
 TMP="$(mktemp -d)"
 GW_PID=""
 trap 'if [ -n "$GW_PID" ]; then kill $GW_PID 2>/dev/null; fi; rm -rf "$TMP"' EXIT
 
-cmake -B "$BUILD" -DCMAKE_BUILD_TYPE=Release > /dev/null
-cmake --build "$BUILD" --target gateway order_client -j > /dev/null
+names=(); builds=()
+for e in "$@"; do
+    build="${e#*=}"
+    cmake --build "$build" --target gateway order_client > /dev/null
+    names+=("${e%%=*}"); builds+=("$build")
+done
+CLIENT="${CLIENT:-${builds[0]}/order_client}"
 
 # Waits up to 10 s for at least $3 lines matching $2 in gateway log $1.
 wait_for() {
@@ -38,115 +54,78 @@ wait_for() {
     exit 1
 }
 
-STARTED="$(date -u '+%Y-%m-%d %H:%M UTC')"
-LOAD="$(uptime | sed 's/.*load average[s]*: //')"
-: > "$TMP/runs.tsv"
-for n in $CLIENTS; do
-    for r in $(seq 1 "$RUNS"); do
-        log="$TMP/gateway_${n}_$r.log"
-        : > "$log" # exists before the background gateway's redirect runs
-        "$BUILD/gateway" --port $PORT --udp-port $UDP_PORT > "$log" 2>&1 &
-        GW_PID=$!
-        wait_for "$log" "orders on" 1
-        line="$("$BUILD/order_client" --clients "$n" --warmup "$WARMUP" \
-                --seconds "$DURATION" --seed $SEED --port $PORT)"
-        wait_for "$log" "disconnected," "$n"
-        kill -INT $GW_PID
-        wait $GW_PID
-        GW_PID=""
-
-        get() { echo "$line" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
-        canceled="$(awk '/disconnected,/ { s += $5 } END { print s + 0 }' "$log")"
-        resting="$(sed -n 's/.*resting orders: \([0-9]*\)).*/\1/p' "$log")"
-        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$n" "$r" "$(get ops_per_s)" \
-            "$(get p50_us)" "$(get p99_us)" "$canceled" "$resting" >> "$TMP/runs.tsv"
-        echo "clients=$n run=$r $(get ops_per_s) orders/s p50=$(get p50_us)us" \
-             "p99=$(get p99_us)us canceled_on_disconnect=$canceled resting_after=$resting"
-
-        [ "$resting" = 0 ] || { echo "FAIL: $resting orders left resting after disconnect"; cat "$log"; exit 1; }
-        [ "$canceled" -gt 0 ] || { echo "FAIL: nothing rested at disconnect, so the check proved nothing"; exit 1; }
-    done
+mkdir -p "$OUT"
+for i in "${!names[@]}"; do
+    src="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${builds[$i]}/CMakeCache.txt")"
+    commit="$(git -C "$src" rev-parse --short HEAD)"
+    git -C "$src" diff --quiet HEAD -- . ':!results' || commit="$commit-dirty"
+    echo "${names[$i]} gateway $commit" >> "$OUT/builds.txt"
 done
-
-# Median of column $2 over the runs with $1 clients.
-median() {
-    awk -F'\t' -v n="$1" -v c="$2" '$1 == n { print $c }' "$TMP/runs.tsv" | sort -n |
-        awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }'
-}
-
+CXX="$(sed -n 's/^CMAKE_CXX_COMPILER:[A-Z]*=//p' "${builds[0]}/CMakeCache.txt")"
 CPU="$( (lscpu 2>/dev/null | sed -n 's/^Model name: *//p'
          sysctl -n machdep.cpu.brand_string 2>/dev/null
          lscpu 2>/dev/null | sed -n 's/^Vendor ID: *//p') | grep -v '^-$' | head -1)"
-VIRT="$(systemd-detect-virt 2>/dev/null; true)"
-CXX="$(sed -n 's/^CMAKE_CXX_COMPILER:[A-Z]*=//p' "$BUILD/CMakeCache.txt")"
-COMMIT="$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ':!results' || echo ' with uncommitted changes')"
-TOTAL=$(( $(echo $CLIENTS | wc -w) * RUNS ))
+CPU="$CPU" VIRT="$(systemd-detect-virt 2>/dev/null; true)" \
+CORES="$(getconf _NPROCESSORS_ONLN)" KERNEL="$(uname -srm)" \
+COMPILER="$("$CXX" --version | head -1)" HOST_NOTE="${HOST_NOTE:-}" \
+python3 - > "$OUT/machine.json" <<'PY'
+import datetime, json, os
+e = os.environ
+print(json.dumps({
+    "started_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "cpu": e["CPU"] or None, "logical_cpus": int(e["CORES"]), "kernel": e["KERNEL"],
+    "virtualization": e["VIRT"] or None, "host": e["HOST_NOTE"] or None,
+    "compiler": e["COMPILER"], "warmup_s": float(e["WARMUP"]),
+    "duration_s": float(e["DURATION"])}, indent=2))
+PY
 
-{
-cat <<EOF
-# Gateway load test
+# One run: $1 entry index, $2 run, $3 loop, $4 clients, $5 rate (open only).
+run_one() {
+    local log="$TMP/gateway.log" name="${names[$1]}" load line canceled resting
+    local args=(--clients "$4" --warmup "$WARMUP" --seconds "$DURATION" --seed "$SEED" --port "$PORT")
+    [ "$3" = closed ] || args+=(--rate "$5")
+    load="$(uptime | sed 's/.*load average[s]*: *//; s/[, ].*//')"
+    : > "$log" # exists before the background gateway's redirect runs
+    "${builds[$1]}/gateway" --port "$PORT" --udp-port "$UDP_PORT" > "$log" 2>&1 &
+    GW_PID=$!
+    wait_for "$log" "orders on" 1
+    line="$("$CLIENT" "${args[@]}")"
+    wait_for "$log" "disconnected," "$4"
+    kill -INT "$GW_PID"
+    wait "$GW_PID"
+    GW_PID=""
+    canceled="$(awk '/disconnected,/ { s += $5 } END { print s + 0 }' "$log")"
+    resting="$(sed -n 's/.*resting orders: \([0-9]*\)).*/\1/p' "$log")"
+    echo "$name run $2 of $RUNS: $line canceled=$canceled resting_after=$resting"
+    [ "$resting" = 0 ] || { echo "FAIL: $resting orders left resting after disconnect"; cat "$log"; exit 1; }
+    [ "$canceled" -gt 0 ] || { echo "FAIL: nothing rested at disconnect, so the check proved nothing"; exit 1; }
+    python3 - "$name" "$2" "$3" "$load" "$canceled" "$resting" "$line" \
+        >> "$OUT/gateway.jsonl" <<'PY'
+import json, sys
+name, run, loop, load, canceled, resting, line = sys.argv[1:]
+row = {"entry": name, "run": int(run), "loop": loop, "load_average_1m": float(load),
+       "canceled_on_disconnect": int(canceled), "resting_after": int(resting)}
+for field in line.split()[1:]:
+    key, _, value = field.partition("=")
+    row[key] = None if value == "none" else float(value) if "." in value else int(value)
+print(json.dumps(row))
+PY
+}
 
-Closed-loop clients against the TCP order gateway over loopback. Each client
-is a thread with one persistent connection and one order in flight: it sends
-the next order when the exec report for the previous one arrives. Every client
-runs the seeded \`order_client --auto\` mix (60% passive limits, 15% aggressive
-limits, 10% market orders, 10% cancels, 5% modifies) with seed $SEED plus its
-thread index. An order here is any of those five messages; each gets exactly
-one exec report. Each run starts a fresh gateway, warms up for $WARMUP s, then
-measures for $DURATION s. Round trips are measured at the client, from send()
-to the last byte of the exec report, and pooled across clients. Every figure
-in the first table is the median of $RUNS runs.
-
-* command: \`scripts/gateway_load.sh $BUILD\` (RUNS=$RUNS WARMUP=$WARMUP DURATION=$DURATION)
-* started: $STARTED
-* commit: $COMMIT
-* machine: ${CPU:-unknown CPU}, $(getconf _NPROCESSORS_ONLN) logical CPUs, virtualization: ${VIRT:-unknown}
-* kernel: $(uname -srm)
-* compiler: $("$CXX" --version | head -1)
-* load average at start: $LOAD
-EOF
-[ -n "${HOST_NOTE:-}" ] && echo "* host: $HOST_NOTE"
-cat <<EOF
-
-| clients | orders/s | p50 round trip (us) | p99 round trip (us) |
-|--:|--:|--:|--:|
-EOF
-for n in $CLIENTS; do
-    echo "| $n | $(median "$n" 3) | $(median "$n" 4) | $(median "$n" 5) |"
-done
-cat <<EOF
-
-## Cancel on disconnect
-
-At the end of every run each client closes its connection with orders still
-resting. The gateway cancels a connection's resting orders when it sees the
-close. Once it has logged all of the disconnects, the gateway is stopped and
-reports how many orders remain on its book. The script fails if that count is
-not zero, or if no orders were resting to cancel.
-
-Resting orders after disconnect: 0 in all $TOTAL runs.
-
-## Every run
-
-| clients | run | orders/s | p50 (us) | p99 (us) | canceled on disconnect | resting after |
-|--:|--:|--:|--:|--:|--:|--:|
-EOF
-awk -F'\t' '{ printf "| %s | %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5, $6, $7 }' "$TMP/runs.tsv"
-cat <<EOF
-
-## Reading these numbers
-
-* Clients and gateway share one machine. With more client threads than
-  cores, clients compete with the gateway thread for CPU, so round trips at
-  high client counts include client-side scheduling delay.
-* The gateway is one thread on one poll() loop, and it sends a UDP book
-  snapshot after every order. No feed subscriber runs during the test; the
-  datagrams are sent all the same.
-* Closed loop: no client has more than one order outstanding, so the offered
-  load falls whenever the gateway slows down. The percentiles describe
-  service time at each concurrency, not latency at a fixed arrival rate.
-EOF
-} > "$OUT"
+# One load point: $1 loop, $2 clients, $3 rate.
+point() {
+    local r i idx
+    for r in $(seq 1 "$RUNS"); do
+        idx=("${!names[@]}")
+        if [ $((r % 2)) -eq 0 ]; then
+            idx=()
+            for ((i = ${#names[@]} - 1; i >= 0; i--)); do idx+=("$i"); done
+        fi
+        for i in "${idx[@]}"; do run_one "$i" "$r" "$1" "$2" "$3"; done
+    done
+}
+for n in $CLIENTS; do point closed "$n" 0; done
+for rate in $RATES; do point open "$OPEN_CLIENTS" "$rate"; done
 
 echo
 echo "wrote $OUT"
