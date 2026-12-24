@@ -3,7 +3,8 @@
 
   scripts/results.py summary results/BATCH   medians and spread of one batch
   scripts/results.py readme [--check]        rewrite the generated blocks in
-                                             README.md and docs/benchmarks.md;
+                                             README.md, docs/benchmarks.md
+                                             and docs/gateway-profile.md;
                                              --check only reports whether
                                              they are stale
 
@@ -367,7 +368,9 @@ def gateway(*batches):
         pre = [r["pre_run"] for r in rows if "pre_run" in r]
         if pre:
             idle = [p["cpu_idle_pct"] for p in pre]
+            load = [p["load_average_1m"] for p in pre]
             conditions[-1] += (f" Host before each run: CPU idle {min(idle):.1f}% to {max(idle):.1f}%, "
+                               f"load average {min(load):.2f} to {max(load):.2f}, "
                                f"{', '.join(sorted({p['power_source'] for p in pre}))}.")
     return "\n".join(table + [""] + rules + conditions + [
         f"* Resting orders after disconnect: 0 in all {total} runs."]) + "\n"
@@ -379,7 +382,7 @@ BLOCK = re.compile(r"(<!-- BEGIN generated: (?P<args>[^>]*?) -->\n)(?P<body>.*?)
                    r"(<!-- END generated -->)", re.S)
 
 
-DOCS = ["README.md", "docs/benchmarks.md"]
+DOCS = ["README.md", "docs/benchmarks.md", "docs/gateway-profile.md"]
 
 
 def readme(check):

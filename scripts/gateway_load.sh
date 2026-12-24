@@ -19,7 +19,7 @@
 # PRE_RUN is a command run before each run; the JSON object it prints is
 # saved with that run as "pre_run", for machine state the VM cannot see.
 set -eu
-[ $# -ge 2 ] || { sed -n 2,21p "$0"; exit 1; }
+[ $# -ge 2 ] || { sed -n 2,20p "$0"; exit 1; }
 BATCH="$1"; shift
 RUNS="${RUNS:-5}"
 export WARMUP="${WARMUP:-1}" DURATION="${DURATION:-5}"

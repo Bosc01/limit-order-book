@@ -114,3 +114,84 @@ Written on 24 December 2026, before any of the runs it covers.
   overlap: every run of one build beats every run of the other.
 * A change helped if it is better at 8, 32 and 128 clients and worse at no
   load point. Only changes that helped are combined.
+
+## What happened
+
+Measured on 24 December 2026, all in the same virtual machine. Every run is
+saved and in the table, and the load was synthetic.
+
+| change | prediction | outcome |
+|---|---|---|
+| batch the writes per poll cycle | no clear change | did not help: worse at four load points |
+| `sendmmsg` for the feed | a small gain, a few percent | helped: better at every closed-loop count |
+| skip the second `recvfrom` | a small gain, 4% at most | not kept: better at 8 and 128 clients, within noise at 32 |
+| `epoll` in place of `poll` | no clear change up to 32 clients | not kept: within noise at 32 and 128, worse at 50,000 orders/s offered |
+
+Only `sendmmsg` helped, so there was nothing to combine, and it is the only
+one on this branch. The others stay on their own branches.
+
+* **The noise at 32 clients is the weak point.** Another program became busy
+  during the noise batch. Its first two runs at 32 clients started with the
+  Mac more than 90% idle but with load averages of 15.29 and 14.50, left over
+  from that burst, and one of them is the slowest run in the table. I kept
+  both, so the noise there is 6.4%. The gain from `sendmmsg` at 32 clients,
+  6.5%, is only just above it.
+* **The short read may be a real gain that this noise hides.** At 32 clients
+  every one of its runs beat every run of the unchanged gateway, but by less
+  than the noise. By the rule written beforehand, that is no measurable
+  difference. I did not repeat the noise batch to get a smaller limit.
+* The open-loop p99 did not measurably improve with any change.
+
+<!-- BEGIN generated: gateway noise=gateway-noise-2026-12-24 gateway-batch-writes-2026-12-24 gateway-sendmmsg-2026-12-24 gateway-short-read-2026-12-24 gateway-event-loop-2026-12-24 -->
+| batch | change | load | before | after | change in median | verdict |
+|---|---|---|---|---|--:|---|
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 1 clients, orders/s | 41,295 (40,968 to 42,901) | 41,580 (40,639 to 44,096) | +0.7% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 8 clients, orders/s | 152,427 (151,207 to 152,690) | 152,919 (142,952 to 153,340) | +0.3% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 32 clients, orders/s | 143,644 (37,220 to 156,226) | 152,901 (136,701 to 157,642) | +6.4% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 128 clients, orders/s | 151,971 (151,644 to 153,405) | 153,805 (152,210 to 154,933) | +1.2% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 50,000 orders/s offered, p99 | 143.3 us (138.6 us to 1,996.9 us) | 140.3 us (137.8 us to 141.5 us) | -2.1% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 80,000 orders/s offered, p99 | 109.0 us (108.2 us to 137.6 us) | 112.6 us (109.5 us to 161.5 us) | +3.3% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 100,000 orders/s offered, p99 | 269.2 us (211.9 us to 279.4 us) | 246.2 us (214.8 us to 283.2 us) | -8.5% | same code |
+| `gateway-batch-writes-2026-12-24` | All of a poll cycle's reports sent in one pass. | 1 clients, orders/s | 40,745 (40,310 to 42,191) | 40,329 (39,568 to 40,785) | -1.0% | ranges overlap |
+| `gateway-batch-writes-2026-12-24` | All of a poll cycle's reports sent in one pass. | 8 clients, orders/s | 152,408 (152,084 to 152,835) | 151,073 (150,622 to 151,149) | -0.9% | worse |
+| `gateway-batch-writes-2026-12-24` | All of a poll cycle's reports sent in one pass. | 32 clients, orders/s | 156,353 (155,416 to 157,472) | 150,212 (150,047 to 150,626) | -3.9% | within noise |
+| `gateway-batch-writes-2026-12-24` | All of a poll cycle's reports sent in one pass. | 128 clients, orders/s | 152,587 (151,420 to 153,990) | 149,391 (147,005 to 149,593) | -2.1% | worse |
+| `gateway-batch-writes-2026-12-24` | All of a poll cycle's reports sent in one pass. | 50,000 orders/s offered, p99 | 139.9 us (136.9 us to 142.4 us) | 143.9 us (143.1 us to 144.2 us) | +2.9% | worse |
+| `gateway-batch-writes-2026-12-24` | All of a poll cycle's reports sent in one pass. | 80,000 orders/s offered, p99 | 108.9 us (108.7 us to 109.6 us) | 114.6 us (113.5 us to 120.2 us) | +5.2% | worse |
+| `gateway-batch-writes-2026-12-24` | All of a poll cycle's reports sent in one pass. | 100,000 orders/s offered, p99 | 196.7 us (167.1 us to 219.2 us) | 179.4 us (162.7 us to 209.4 us) | -8.8% | ranges overlap |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 1 clients, orders/s | 40,603 (40,230 to 41,197) | 42,096 (41,900 to 42,315) | +3.7% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 8 clients, orders/s | 152,682 (152,301 to 153,016) | 158,605 (157,935 to 159,972) | +3.9% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 32 clients, orders/s | 157,006 (156,578 to 157,159) | 167,273 (166,687 to 168,168) | +6.5% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 128 clients, orders/s | 151,569 (150,419 to 153,674) | 161,547 (161,471 to 163,260) | +6.6% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 50,000 orders/s offered, p99 | 139.4 us (139.0 us to 142.3 us) | 137.5 us (133.7 us to 138.2 us) | -1.4% | within noise |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 80,000 orders/s offered, p99 | 110.3 us (108.5 us to 126.5 us) | 105.5 us (104.1 us to 109.7 us) | -4.4% | ranges overlap |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 100,000 orders/s offered, p99 | 175.8 us (152.1 us to 220.3 us) | 143.5 us (132.3 us to 246.1 us) | -18.4% | ranges overlap |
+| `gateway-short-read-2026-12-24` | No second recv after a short read. | 1 clients, orders/s | 40,966 (40,734 to 41,264) | 42,102 (40,102 to 43,256) | +2.8% | ranges overlap |
+| `gateway-short-read-2026-12-24` | No second recv after a short read. | 8 clients, orders/s | 152,658 (152,027 to 152,980) | 155,960 (154,747 to 156,960) | +2.2% | better |
+| `gateway-short-read-2026-12-24` | No second recv after a short read. | 32 clients, orders/s | 156,913 (156,356 to 157,521) | 161,060 (159,674 to 161,888) | +2.6% | within noise |
+| `gateway-short-read-2026-12-24` | No second recv after a short read. | 128 clients, orders/s | 153,090 (152,164 to 154,152) | 157,119 (155,154 to 158,619) | +2.6% | better |
+| `gateway-short-read-2026-12-24` | No second recv after a short read. | 50,000 orders/s offered, p99 | 139.9 us (139.2 us to 141.5 us) | 139.1 us (137.6 us to 140.2 us) | -0.6% | within noise |
+| `gateway-short-read-2026-12-24` | No second recv after a short read. | 80,000 orders/s offered, p99 | 110.0 us (108.1 us to 110.6 us) | 109.4 us (107.2 us to 205.9 us) | -0.5% | within noise |
+| `gateway-short-read-2026-12-24` | No second recv after a short read. | 100,000 orders/s offered, p99 | 232.3 us (222.0 us to 242.1 us) | 217.3 us (191.0 us to 745.2 us) | -6.5% | within noise |
+| `gateway-event-loop-2026-12-24` | epoll in place of poll. | 1 clients, orders/s | 40,641 (39,726 to 42,526) | 41,496 (41,039 to 44,900) | +2.1% | ranges overlap |
+| `gateway-event-loop-2026-12-24` | epoll in place of poll. | 8 clients, orders/s | 152,477 (151,081 to 153,139) | 153,373 (153,274 to 153,705) | +0.6% | better |
+| `gateway-event-loop-2026-12-24` | epoll in place of poll. | 32 clients, orders/s | 155,566 (154,623 to 157,416) | 156,012 (154,907 to 157,833) | +0.3% | within noise |
+| `gateway-event-loop-2026-12-24` | epoll in place of poll. | 128 clients, orders/s | 153,598 (152,962 to 153,947) | 154,284 (153,898 to 154,641) | +0.4% | within noise |
+| `gateway-event-loop-2026-12-24` | epoll in place of poll. | 50,000 orders/s offered, p99 | 140.4 us (138.3 us to 140.9 us) | 144.4 us (141.9 us to 144.9 us) | +2.8% | worse |
+| `gateway-event-loop-2026-12-24` | epoll in place of poll. | 80,000 orders/s offered, p99 | 109.2 us (108.3 us to 144.0 us) | 109.6 us (109.1 us to 110.4 us) | +0.4% | within noise |
+| `gateway-event-loop-2026-12-24` | epoll in place of poll. | 100,000 orders/s offered, p99 | 229.5 us (164.2 us to 273.4 us) | 154.6 us (142.2 us to 265.5 us) | -32.6% | ranges overlap |
+
+* `gateway-batch-writes-2026-12-24`: does not meet the rule for keeping a change.
+* `gateway-sendmmsg-2026-12-24`: meets the rule for keeping a change.
+* `gateway-short-read-2026-12-24`: does not meet the rule for keeping a change.
+* `gateway-event-loop-2026-12-24`: does not meet the rule for keeping a change.
+* `gateway-noise-2026-12-24`: a `ffb2b56`, b `ffb2b56`; Apple, 8 logical CPUs, Linux 6.8.0-142-generic aarch64, virtual machine (apple); host: Apple M5, macOS 27.2.1, Lima 2.2.1 VM with 8 vCPUs and 4 GiB; 5 s per run after 1 s warmup; load average 0.10 to 3.27. Host before each run: CPU idle 90.1% to 95.8%, load average 2.26 to 15.29, AC Power.
+* `gateway-batch-writes-2026-12-24`: before `ffb2b56`, batch-writes `3f9b9b7`; Apple, 8 logical CPUs, Linux 6.8.0-142-generic aarch64, virtual machine (apple); host: Apple M5, macOS 27.2.1, Lima 2.2.1 VM with 8 vCPUs and 4 GiB; 5 s per run after 1 s warmup; load average 0.41 to 4.10. Host before each run: CPU idle 90.3% to 95.4%, load average 1.63 to 4.28, AC Power.
+* `gateway-sendmmsg-2026-12-24`: before `ffb2b56`, sendmmsg `a7461d9`; Apple, 8 logical CPUs, Linux 6.8.0-142-generic aarch64, virtual machine (apple); host: Apple M5, macOS 27.2.1, Lima 2.2.1 VM with 8 vCPUs and 4 GiB; 5 s per run after 1 s warmup; load average 0.01 to 3.35. Host before each run: CPU idle 90.8% to 95.9%, load average 2.00 to 3.82, AC Power.
+* `gateway-short-read-2026-12-24`: before `ffb2b56`, short-read `ad1d404`; Apple, 8 logical CPUs, Linux 6.8.0-142-generic aarch64, virtual machine (apple); host: Apple M5, macOS 27.2.1, Lima 2.2.1 VM with 8 vCPUs and 4 GiB; 5 s per run after 1 s warmup; load average 1.20 to 3.72. Host before each run: CPU idle 90.6% to 95.6%, load average 2.30 to 4.31, AC Power.
+* `gateway-event-loop-2026-12-24`: before `ffb2b56`, event-loop `e0a8f77`; Apple, 8 logical CPUs, Linux 6.8.0-142-generic aarch64, virtual machine (apple); host: Apple M5, macOS 27.2.1, Lima 2.2.1 VM with 8 vCPUs and 4 GiB; 5 s per run after 1 s warmup; load average 0.81 to 3.36. Host before each run: CPU idle 91.5% to 95.7%, load average 2.35 to 4.50, AC Power.
+* Resting orders after disconnect: 0 in all 350 runs.
+<!-- END generated -->
+
+An earlier noise batch, `results/gateway-noise-2026-12-23/`, ran while the
+Mac was busy. It is kept, and nothing here is judged by it.

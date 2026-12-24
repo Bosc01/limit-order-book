@@ -61,7 +61,7 @@ grep -qF "| A stub change. | 8 clients, orders/s | 1,000 (1,000 to 1,000) | 2,00
 grep -qF "| 100 orders/s offered, p99 | unanswered (unanswered to unanswered) | 50.5 us (50.5 us to 50.5 us) | none | better |" "$T/table" || { cat "$T/table"; fail "open-loop row"; }
 grep -qF "\`$BATCH\`: meets the rule" "$T/table" || fail "keep rule"
 grep -qF "0 in all 12 runs" "$T/table" || fail "disconnect line"
-grep -qF "CPU idle 97.5% to 97.5%, AC Power" "$T/table" || fail "machine state before each run"
+grep -qF "CPU idle 97.5% to 97.5%, load average 1.50 to 1.50, AC Power" "$T/table" || fail "machine state before each run"
 # The same batch as its own noise: no change is larger than the noise.
 python3 -c 'import sys; sys.path.insert(0, "scripts"); import results; print(results.gateway(*sys.argv[1:]))' \
     "noise=$BATCH" "$BATCH" > "$T/noise"
