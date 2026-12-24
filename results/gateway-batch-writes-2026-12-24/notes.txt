@@ -1,0 +1,1 @@
+batch-writes All of a poll cycle's reports sent in one pass.
