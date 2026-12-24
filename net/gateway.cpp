@@ -182,6 +182,9 @@ int main(int argc, char** argv) {
                                 handle_frame(book, feed, c, body, len);
                             });
                         if (!ok || c.dead) { c.dead = true; break; }
+                        // A short read emptied the socket. Anything that
+                        // arrives later, a close included, wakes poll().
+                        if (std::size_t(n) < sizeof(buf)) break;
                         continue;
                     }
                     if (n == 0) { c.dead = true; break; } // orderly close
