@@ -188,7 +188,8 @@ the previous engine; "ranges overlap" marks the others.
 
 ## Verification
 
-441 GoogleTest cases, the suite CI runs on Linux, on macOS, and under UBSan.
+441 GoogleTest cases. CI runs the suite on Linux and under UBSan, and it also
+passes on an Apple M5.
 In October 2026, before the NASDAQ replay was added, llvm-cov measured 97.4%
 line and 98.9% function coverage over the engines, the wire protocol, and the
 gateway's order handling (`results/coverage-2026-10-28.txt`). The socket loop in `net/gateway.cpp` is

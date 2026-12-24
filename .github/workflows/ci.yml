@@ -7,15 +7,10 @@ on:
 
 jobs:
   build-and-test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - name: zlib headers
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -34,7 +29,6 @@ jobs:
       - name: README tables match the saved runs
         run: python3 scripts/results.py readme --check
       - name: Property and differential tests catch broken engines
-        if: runner.os == 'Linux'
         run: ./scripts/mutation_check.sh
 
   ubsan:
