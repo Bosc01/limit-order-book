@@ -31,6 +31,7 @@ struct MemSource {
     int read(std::uint8_t* out, unsigned n) {
         const std::size_t k = std::min({std::size_t(1 + rng() % max_chunk), std::size_t(n),
                                         data.size() - pos});
+        if (k == 0) return 0; // memcpy from an empty vector is undefined
         std::memcpy(out, data.data() + pos, k);
         pos += k;
         return int(k);
