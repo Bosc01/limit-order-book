@@ -28,7 +28,7 @@ cmake --build "$BUILD" --target gateway order_client feed_client > /dev/null
 mkdir -p "$OUT"
 TMP="$(mktemp -d)"
 GW_PID=""; FEED_PID=""; TOOL_PID=""
-trap 'kill $GW_PID $FEED_PID 2>/dev/null; rm -rf "$TMP"' EXIT
+trap 'kill $GW_PID $FEED_PID 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 args=(--clients "$CLIENTS" --warmup "$WARMUP" --seconds "$DURATION" --seed 42 --port "$PORT")
 [ -z "$RATE" ] || args+=(--rate "$RATE")
