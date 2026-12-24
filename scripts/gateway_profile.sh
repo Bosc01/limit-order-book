@@ -71,7 +71,8 @@ $PERF record -q -e cpu-clock -F 999 --call-graph dwarf -p "$GW_PID" -o "$TMP/per
     -- sleep "$(awk -v d="$DURATION" 'BEGIN { print d * 0.8 }')"
 wait "$CLIENT_PID"
 stop
-$PERF script -i "$TMP/perf.data" 2> /dev/null | "$FG/stackcollapse-perf.pl" > "$OUT/perf.folded"
+# No period field, so the folded stacks count samples and not nanoseconds.
+$PERF script -F comm,pid,tid,time,event,ip,sym,dso -i "$TMP/perf.data" 2> /dev/null | "$FG/stackcollapse-perf.pl" > "$OUT/perf.folded"
 "$FG/flamegraph.pl" --title "gateway, $NAME" "$OUT/perf.folded" > "$OUT/flame.svg"
 python3 scripts/gateway_stages.py "$OUT/perf.folded" "$OUT/cpu.txt" | tee "$OUT/stages.md"
 
