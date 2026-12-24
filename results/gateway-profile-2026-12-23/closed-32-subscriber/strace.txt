@@ -1,0 +1,31 @@
+load: clients=32 seed=42 window_s=4.000 ops=22116 ops_per_s=5529 p50_us=5038.0 p99_us=17222.1 total_ops=28839
+% time     seconds  usecs/call     calls    errors syscall
+------ ----------- ----------- --------- --------- ----------------
+ 68.72    0.549687           8     66748           sendto
+ 29.88    0.238970           4     57710     28839 recvfrom
+  1.12    0.008971           9       971           ppoll
+  0.07    0.000523           8        65           write
+  0.06    0.000479          14        32           accept
+  0.04    0.000352          58         6           munmap
+  0.03    0.000252           7        33           close
+  0.03    0.000241           7        32           setsockopt
+  0.03    0.000236           7        32           fcntl
+  0.02    0.000140          10        13           brk
+  0.00    0.000028          14         2           mmap
+  0.00    0.000004           4         1           rt_sigreturn
+------ ----------- ----------- --------- --------- ----------------
+100.00    0.799883           6    125645     28839 total
+
+per order, over 28839 orders:
+  sendto       2.315
+  recvfrom     2.001
+  ppoll        0.034
+  write        0.002
+  accept       0.001
+  munmap       0.000
+  close        0.001
+  setsockopt   0.001
+  fcntl        0.001
+  brk          0.000
+  mmap         0.000
+  rt_sigreturn 0.000

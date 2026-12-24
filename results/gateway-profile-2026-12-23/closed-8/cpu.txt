@@ -1,0 +1,4 @@
+commit 93cb3c7, Linux 6.8.0-142-generic aarch64, 8 logical CPUs, virtualization apple, feed subscriber: 0
+load: clients=8 seed=42 window_s=4.000 ops=537531 ops_per_s=134381 p50_us=49.2 p99_us=113.8 total_ops=680352
+gateway_cpu_s user=0.52 sys=4.48
+client_cpu_s user=0.551 sys=3.263 elapsed=5.021

@@ -3,6 +3,7 @@
 // engine op -> exec report step. No sockets are opened here, so tests can
 // drive handle_frame() directly; the poll() loop lives in gateway.cpp.
 #include <arpa/inet.h>
+#include <array>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -125,9 +126,7 @@ public:
                   lob::Qty qty) {
         orders.fill(maker, qty);
         lobnet::TradeMsg t{next_seq(), px, qty, taker_side_};
-        std::uint8_t buf[64];
-        const auto n = lobnet::encode(buf, sizeof(buf), t);
-        if (n) send_datagram(buf, n);
+        queue_datagram(t);
     }
 
     void publish_book(const lob::OrderBookT<FeedPublisher>& book) {
@@ -139,9 +138,35 @@ public:
                                        m.ask_px, m.ask_qty);
         for (int i = nb; i < lobnet::kBookDepth; ++i) m.bid_px[i] = lob::kNoPrice;
         for (int i = na; i < lobnet::kBookDepth; ++i) m.ask_px[i] = lob::kNoPrice;
-        std::uint8_t buf[256];
-        const auto n = lobnet::encode(buf, sizeof(buf), m);
-        if (n) send_datagram(buf, n);
+        queue_datagram(m);
+    }
+
+    // Sends the queued datagrams in the order they were published. The
+    // socket loop calls this once per poll cycle; a full queue sends itself.
+    // Best effort by design: UDP either delivers or it does not, and the
+    // publisher never blocks on subscribers, so a datagram the kernel
+    // refuses is dropped and the rest still go.
+    void flush() {
+#ifdef __linux__
+        mmsghdr msgs[kMaxQueued]{};
+        iovec   iov[kMaxQueued];
+        for (std::size_t i = 0; i < queued_; ++i) {
+            iov[i] = {queue_[i].bytes, queue_[i].len};
+            msgs[i].msg_hdr.msg_name    = &dest_;
+            msgs[i].msg_hdr.msg_namelen = sizeof(dest_);
+            msgs[i].msg_hdr.msg_iov     = &iov[i];
+            msgs[i].msg_hdr.msg_iovlen  = 1;
+        }
+        for (std::size_t i = 0; i < queued_;) {
+            const int n = ::sendmmsg(fd_, msgs + i, unsigned(queued_ - i), 0);
+            i += n > 0 ? std::size_t(n) : 1;
+        }
+#else
+        for (std::size_t i = 0; i < queued_; ++i)
+            (void)::sendto(fd_, queue_[i].bytes, queue_[i].len, 0,
+                           reinterpret_cast<sockaddr*>(&dest_), sizeof(dest_));
+#endif
+        queued_ = 0;
     }
 
     // Engine listener hook: the engine removed a resting order without its
@@ -165,12 +190,21 @@ public:
 private:
     std::uint64_t next_seq() { return ++seq_; }
 
-    void send_datagram(const std::uint8_t* p, std::size_t n) {
-        // Best effort by design: UDP either delivers or it does not, and the
-        // publisher never blocks on subscribers.
-        (void)::sendto(fd_, p, n, 0, reinterpret_cast<sockaddr*>(&dest_),
-                       sizeof(dest_));
+    static constexpr std::size_t kMaxQueued = 64;
+    struct Datagram {
+        std::uint8_t bytes[kHeaderLen + kMaxFrameLen];
+        std::size_t  len;
+    };
+
+    template <class Msg>
+    void queue_datagram(const Msg& m) {
+        Datagram& d = queue_[queued_];
+        d.len = lobnet::encode(d.bytes, sizeof(d.bytes), m);
+        if (d.len && ++queued_ == kMaxQueued) flush();
     }
+
+    std::array<Datagram, kMaxQueued> queue_;
+    std::size_t                      queued_ = 0;
 
     int           fd_ = -1;
     sockaddr_in   dest_{};

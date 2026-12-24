@@ -24,6 +24,8 @@ jobs:
           grep -q "heap allocations in measured region: 0 " /tmp/bench.out
       - name: Network smoke test
         run: ./scripts/net_smoke.sh build
+      - name: Gateway script bookkeeping (stubs, no load)
+        run: ./scripts/gateway_scripts_test.sh
       - name: ITCH replay on a synthetic file
         run: ./scripts/itch_synthetic.sh build
       - name: README tables match the saved runs

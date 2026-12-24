@@ -188,11 +188,11 @@ the previous engine; "ranges overlap" marks the others.
 
 ## Verification
 
-441 GoogleTest cases. CI runs the suite on Linux and under UBSan, and it also
-passes on an Apple M5.
-In October 2026, before the NASDAQ replay was added, llvm-cov measured 97.4%
-line and 98.9% function coverage over the engines, the wire protocol, and the
-gateway's order handling (`results/coverage-2026-10-28.txt`). The socket loop in `net/gateway.cpp` is
+450 GoogleTest cases. CI runs the suite on Linux and under UBSan.
+In October 2026, before the NASDAQ replay and the open-loop client were added,
+llvm-cov measured 97.4% line and 98.9% function coverage over the engines, the
+wire protocol, and the gateway's order handling
+(`results/coverage-2026-10-28.txt`). The socket loop in `net/gateway.cpp` is
 not in the test binary; `scripts/net_smoke.sh` exercises it, unmeasured.
 
 * One typed suite runs against all seven engines. `naive` is the
@@ -230,6 +230,9 @@ not in the test binary; `scripts/net_smoke.sh` exercises it, unmeasured.
 * `scripts/net_smoke.sh` runs the gateway, a UDP subscriber, and a
   1000-order burst, and checks that every order is acknowledged and the feed
   has no sequence gaps.
+* The open-loop load client is tested against a scripted peer: a stall is
+  charged to every order that was due during it, and orders never sent or
+  never answered are counted, not dropped from the percentiles.
 * Two semantic bugs were found after the first version. Both have regression
   tests in all six indexed engines. STP fired between unrelated orders that
   both left the owner id at its default (owner 0 is now exempt), and a
@@ -306,12 +309,52 @@ exec report:
   p50 31.5 us, p99 58.4 us, p99.9 90.5 us (`results/wire_2026-10-22.txt`).
   The engine's mean is 25 ns, so nearly all of that is outside the engine.
 * Linux VM on the same machine (Lima, 8 vCPUs, 4 GiB), 1 to 128 closed-loop
-  clients (`results/gateway_load.md`): throughput levels off near 50k orders/s from
-  8 clients up while round trips grow with the client count. That plateau
-  points to the gateway thread rather than the engine; the gateway was not
-  profiled. It publishes a UDP book snapshot
-  after every order. Every run ends with the clients disconnecting while
-  orders rest; none were left after any of the 20 runs.
+  clients, October 2026 (`results/gateway_load.md`): throughput levels off near
+  50k orders/s from 8 clients up while round trips grow with the client count.
+  Every run ends with the clients disconnecting while orders rest; none were
+  left after any of the 20 runs.
+
+I profiled the plateau in December 2026
+([docs/gateway-profile.md](docs/gateway-profile.md)). The gateway thread uses
+a whole core, most of it inside two kinds of socket send: the exec report to
+the client and the UDP feed datagrams. Matching is about 1%. I then tried
+four changes, one at a time. One helped: the gateway now queues its feed
+datagrams and sends them once per poll cycle, with one `sendmmsg` call on
+Linux. The other three did not pass the rule set beforehand and are not in
+the code.
+
+Before and after, alternating runs in a virtual machine, not on real Linux
+hardware. The first batch is one commit against itself, and the gap between
+its medians is the noise. The unchanged gateway reads two to three
+times higher here than in October. I did not find out why, so compare only
+within this table.
+
+<!-- BEGIN generated: gateway noise=gateway-noise-2026-12-24 gateway-sendmmsg-2026-12-24 -->
+| batch | change | load | before | after | change in median | verdict |
+|---|---|---|---|---|--:|---|
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 1 clients, orders/s | 41,295 (40,968 to 42,901) | 41,580 (40,639 to 44,096) | +0.7% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 8 clients, orders/s | 152,427 (151,207 to 152,690) | 152,919 (142,952 to 153,340) | +0.3% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 32 clients, orders/s | 143,644 (37,220 to 156,226) | 152,901 (136,701 to 157,642) | +6.4% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 128 clients, orders/s | 151,971 (151,644 to 153,405) | 153,805 (152,210 to 154,933) | +1.2% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 50,000 orders/s offered, p99 | 143.3 us (138.6 us to 1,996.9 us) | 140.3 us (137.8 us to 141.5 us) | -2.1% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 80,000 orders/s offered, p99 | 109.0 us (108.2 us to 137.6 us) | 112.6 us (109.5 us to 161.5 us) | +3.3% | same code |
+| `gateway-noise-2026-12-24` | The same commit, built twice. | 100,000 orders/s offered, p99 | 269.2 us (211.9 us to 279.4 us) | 246.2 us (214.8 us to 283.2 us) | -8.5% | same code |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 1 clients, orders/s | 40,603 (40,230 to 41,197) | 42,096 (41,900 to 42,315) | +3.7% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 8 clients, orders/s | 152,682 (152,301 to 153,016) | 158,605 (157,935 to 159,972) | +3.9% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 32 clients, orders/s | 157,006 (156,578 to 157,159) | 167,273 (166,687 to 168,168) | +6.5% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 128 clients, orders/s | 151,569 (150,419 to 153,674) | 161,547 (161,471 to 163,260) | +6.6% | better |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 50,000 orders/s offered, p99 | 139.4 us (139.0 us to 142.3 us) | 137.5 us (133.7 us to 138.2 us) | -1.4% | within noise |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 80,000 orders/s offered, p99 | 110.3 us (108.5 us to 126.5 us) | 105.5 us (104.1 us to 109.7 us) | -4.4% | ranges overlap |
+| `gateway-sendmmsg-2026-12-24` | Feed datagrams queued and sent once per poll cycle with sendmmsg. | 100,000 orders/s offered, p99 | 175.8 us (152.1 us to 220.3 us) | 143.5 us (132.3 us to 246.1 us) | -18.4% | ranges overlap |
+
+* `gateway-sendmmsg-2026-12-24`: meets the rule for keeping a change.
+* `gateway-noise-2026-12-24`: a `ffb2b56`, b `ffb2b56`; Apple, 8 logical CPUs, Linux 6.8.0-142-generic aarch64, virtual machine (apple); host: Apple M5, macOS 27.2.1, Lima 2.2.1 VM with 8 vCPUs and 4 GiB; 5 s per run after 1 s warmup; load average 0.10 to 3.27. Host before each run: CPU idle 90.1% to 95.8%, load average 2.26 to 15.29, AC Power.
+* `gateway-sendmmsg-2026-12-24`: before `ffb2b56`, sendmmsg `a7461d9`; Apple, 8 logical CPUs, Linux 6.8.0-142-generic aarch64, virtual machine (apple); host: Apple M5, macOS 27.2.1, Lima 2.2.1 VM with 8 vCPUs and 4 GiB; 5 s per run after 1 s warmup; load average 0.01 to 3.35. Host before each run: CPU idle 90.8% to 95.9%, load average 2.00 to 3.82, AC Power.
+* Resting orders after disconnect: 0 in all 140 runs.
+<!-- END generated -->
+
+At 32 clients the gain is only just above the noise. The p99 at a fixed
+offered rate did not measurably change.
 
 ## Build and run
 
@@ -322,14 +365,15 @@ unless a copy is in `third_party/`.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 
-./build/lob_tests                            # 441 tests
+./build/lob_tests                            # 450 tests
 ./build/bench final                          # one run of the final engine
 ./build/bench naive                          # the reference engine
 ./scripts/bench_report.sh mine final=build   # five runs saved under results/mine/
 python3 scripts/results.py readme            # regenerate the tables from results/
 ./scripts/profile.py                         # sample the untimed pass (macOS)
 ./scripts/net_smoke.sh build                 # gateway, feed, and client end to end
-./scripts/gateway_load.sh build              # 1 to 128 clients, writes results/gateway_load.md
+./scripts/gateway_load.sh mygw final=build   # closed and open loop load, runs saved under results/mygw/
+./scripts/gateway_profile.sh myprof build    # Linux: flame graph, time by stage, system call counts
 ./scripts/itch_synthetic.sh build            # ITCH replay on a synthetic file
 ./scripts/itch_replay.sh FILE.gz             # replay a NASDAQ day, writes results/itch/
 
@@ -354,9 +398,10 @@ bench/         harness: clock, workload, stats, allocation counter, driver
 net/           protocol.hpp, framing.hpp, gateway, order_client, feed_client
 itch/          NASDAQ ITCH 5.0 parser, streaming reader, reference book, replay
 tests/         typed, differential, property, and fuzz suites
-scripts/       bench_report.sh, results.py, profile.py, net_smoke.sh, gateway_load.sh,
+scripts/       bench_report.sh, results.py, profile.py, net_smoke.sh,
+               gateway_load.sh, gateway_profile.sh, gateway_stages.py,
                itch_replay.sh
-docs/          benchmarks.md, itch.md
+docs/          benchmarks.md, gateway-profile.md, itch.md
 results/       one directory of JSON runs per batch, the NASDAQ replay, profiles, CSVs
 ```
 

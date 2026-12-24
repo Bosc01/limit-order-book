@@ -1,0 +1,4 @@
+commit a5718ab, Linux 6.8.0-142-generic aarch64, 8 logical CPUs, virtualization apple, feed subscriber: 0
+load: clients=32 seed=42 window_s=4.000 ops=443495 ops_per_s=110872 p50_us=223.9 p99_us=952.2 total_ops=567336
+gateway_cpu_s user=0.74 sys=4.19
+client_cpu_s user=0.576 sys=3.586 elapsed=5.041

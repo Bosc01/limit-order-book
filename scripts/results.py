@@ -3,14 +3,17 @@
 
   scripts/results.py summary results/BATCH   medians and spread of one batch
   scripts/results.py readme [--check]        rewrite the generated blocks in
-                                             README.md, docs/benchmarks.md, and
+                                             README.md, docs/benchmarks.md,
+                                             docs/gateway-profile.md, and
                                              docs/itch.md;
                                              --check only reports whether
                                              they are stale
 
 A batch directory holds NAME-I.json runs written by scripts/bench_report.sh,
 builds.txt (name, engine, and commit of each entry), and optionally
-notes.txt (an entry name, a space, then a description of that entry).
+notes.txt (an entry name, a space, then a description of that entry). A
+gateway batch, from scripts/gateway_load.sh, holds gateway.jsonl and
+machine.json in place of the NAME-I.json files.
 results/itch/ holds one JSON file for each symbol of the NASDAQ replay.
 Every number between "BEGIN generated" and "END generated" in those files
 comes from these files.
@@ -254,6 +257,127 @@ def progression(batch):
     return "\n".join(lines) + "\n"
 
 
+# --- gateway load batches ---------------------------------------------------
+
+def gateway_load(batch):
+    d = batch_dir(batch)
+    rows = [json.loads(x) for x in (d / "gateway.jsonl").read_text().splitlines()]
+    if not rows or any(r["resting_after"] != 0 for r in rows):
+        sys.exit(f"{d}: no runs, or orders left resting after a disconnect")
+    notes = {}
+    if (d / "notes.txt").exists():
+        for line in (d / "notes.txt").read_text().splitlines():
+            name, _, text = line.partition(" ")
+            notes[name] = text.strip()
+    builds = [line.split() for line in (d / "builds.txt").read_text().splitlines()]
+    return rows, builds, notes, json.loads((d / "machine.json").read_text())
+
+
+# Closed loop is judged on orders/s; open loop, where the rate is fixed, on
+# p99 from the scheduled send time. A p99 of null fell among orders never
+# answered, which is slower than any number.
+def gateway_values(rows, name, point):
+    loop, clients, rate = point
+    key = "ops_per_s" if loop == "closed" else "p99_us"
+    xs = [r[key] for r in rows
+          if (r["entry"], r["loop"], r["clients"], r.get("rate")) == (name, loop, clients, rate)]
+    return [math.inf if x is None else x for x in xs]
+
+
+def gateway_range(loop, xs):
+    def show(x):
+        return ("unanswered" if x == math.inf else f"{x:,.0f}" if loop == "closed"
+                else f"{x:,.1f} us")
+    return f"{show(statistics.median(xs))} ({show(min(xs))} to {show(max(xs))})"
+
+
+# The change in the median, in percent of the build before. None where a
+# median fell among orders never answered.
+def gateway_change(b, c):
+    b, c = statistics.median(b), statistics.median(c)
+    return None if math.inf in (b, c) else 100 * (c - b) / b
+
+
+# noise is the change measured between two builds of one commit at the same
+# load. A change no larger than that is not called a difference.
+def gateway_verdict(loop, b, c, noise=None):
+    change = gateway_change(b, c)
+    if None not in (noise, change) and abs(change) <= abs(noise):
+        return "within noise"
+    if loop == "open":
+        b, c = [-x for x in b], [-x for x in c]
+    if min(c) > max(b):
+        return "better"
+    if max(c) < min(b):
+        return "worse"
+    return "ranges overlap"
+
+
+# Each batch compares its first entry with its last. A change meets the rule
+# when every run beats every run of the build before it at each closed-loop
+# point of 8 clients or more, where throughput levels off, and no point of
+# either kind is worse by the same test. An argument noise=BATCH names a batch
+# of one commit against itself, which sets the smallest change called real.
+def gateway(*batches):
+    table = [
+        "| batch | change | load | before | after | change in median | verdict |",
+        "|---|---|---|---|---|--:|---|",
+    ]
+    conditions, rules, total = [], [], 0
+    noise = {}
+    for batch in batches:
+        is_noise = batch.startswith("noise=")
+        batch = batch.removeprefix("noise=")
+        rows, builds, notes, m = gateway_load(batch)
+        total += len(rows)
+        before, after = builds[0][0], builds[-1][0]
+        points = list(dict.fromkeys((r["loop"], r["clients"], r.get("rate")) for r in rows))
+        verdicts = {}
+        for point in points:
+            loop, clients, rate = point
+            b = gateway_values(rows, before, point)
+            what = (f"{clients} clients, orders/s" if loop == "closed" else
+                    f"{rate:,} orders/s offered, p99")
+            cells = ["", "", ""]
+            if before != after:
+                c = gateway_values(rows, after, point)
+                change = gateway_change(b, c)
+                if is_noise:
+                    noise[point] = change
+                    verdict = "same code"
+                else:
+                    verdict = verdicts[point] = gateway_verdict(loop, b, c, noise.get(point))
+                cells = [gateway_range(loop, c),
+                         "none" if change is None else f"{change:+.1f}%", verdict]
+            table.append(f"| `{batch}` | {notes.get(after, '')} | {what} | "
+                         f"{gateway_range(loop, b)} | {' | '.join(cells)} |")
+        if verdicts:
+            plateau = [v for (loop, n, _), v in verdicts.items() if loop == "closed" and n >= 8]
+            met = (plateau and all(v == "better" for v in plateau)
+                   and "worse" not in verdicts.values())
+            rules.append(f"* `{batch}`: {'meets' if met else 'does not meet'} the rule for "
+                         "keeping a change.")
+        where = (f"virtual machine ({m['virtualization']})"
+                 if m["virtualization"] not in (None, "none") else
+                 "virtualization not detected")
+        host = f"; host: {m['host']}" if m["host"] else ""
+        loads_1m = [r["load_average_1m"] for r in rows]
+        commits = ", ".join(f"{name} `{commit}`" for name, _, commit in builds)
+        conditions.append(
+            f"* `{batch}`: {commits}; {m['cpu'] or 'unknown CPU'}, {m['logical_cpus']} logical "
+            f"CPUs, {m['kernel']}, {where}{host}; {m['duration_s']:g} s per run after "
+            f"{m['warmup_s']:g} s warmup; load average {min(loads_1m):.2f} to {max(loads_1m):.2f}.")
+        pre = [r["pre_run"] for r in rows if "pre_run" in r]
+        if pre:
+            idle = [p["cpu_idle_pct"] for p in pre]
+            load = [p["load_average_1m"] for p in pre]
+            conditions[-1] += (f" Host before each run: CPU idle {min(idle):.1f}% to {max(idle):.1f}%, "
+                               f"load average {min(load):.2f} to {max(load):.2f}, "
+                               f"{', '.join(sorted({p['power_source'] for p in pre}))}.")
+    return "\n".join(table + [""] + rules + conditions + [
+        f"* Resting orders after disconnect: 0 in all {total} runs."]) + "\n"
+
+
 # --- ITCH replay ------------------------------------------------------------
 
 def itch_load():
@@ -398,12 +522,13 @@ BLOCKS = {"itch-agreement": itch_agreement, "itch-alone": itch_alone,
           "itch-phases": itch_phases, "itch-books": itch_books,
           "itch-examples": itch_examples, "itch-source": itch_source,
           "headline": headline, "operations": operations,
+          "gateway": gateway,
           "attempts": attempts, "progression": progression}
 BLOCK = re.compile(r"(<!-- BEGIN generated: (?P<args>[^>]*?) -->\n)(?P<body>.*?)"
                    r"(<!-- END generated -->)", re.S)
 
 
-DOCS = ["README.md", "docs/benchmarks.md", "docs/itch.md"]
+DOCS = ["README.md", "docs/benchmarks.md", "docs/gateway-profile.md", "docs/itch.md"]
 
 
 def readme(check):

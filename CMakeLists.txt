@@ -83,13 +83,14 @@ add_executable(lob_tests
   tests/id_map_test.cpp
   tests/net_protocol_test.cpp
   tests/gateway_test.cpp
+  tests/open_loop_test.cpp
   tests/differential_test.cpp
   tests/property_test.cpp
   tests/itch_test.cpp
 )
 target_include_directories(lob_tests PRIVATE include bench .)
 target_compile_options(lob_tests PRIVATE -O1 -g -Wall -Wextra)
-target_link_libraries(lob_tests PRIVATE GTest::gtest_main ZLIB::ZLIB)
+target_link_libraries(lob_tests PRIVATE GTest::gtest_main Threads::Threads ZLIB::ZLIB)
 
 if(LOB_SANITIZE)
   string(REPLACE "," ";" _san_list "${LOB_SANITIZE}")
