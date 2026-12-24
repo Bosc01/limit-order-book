@@ -72,6 +72,7 @@ add_executable(lob_tests
   tests/id_map_test.cpp
   tests/net_protocol_test.cpp
   tests/gateway_test.cpp
+  tests/poller_test.cpp
   tests/open_loop_test.cpp
   tests/differential_test.cpp
   tests/property_test.cpp

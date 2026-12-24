@@ -1,7 +1,7 @@
 #pragma once
 // Gateway core: the engine listener, per-connection state, and the frame ->
 // engine op -> exec report step. No sockets are opened here, so tests can
-// drive handle_frame() directly; the poll() loop lives in gateway.cpp.
+// drive handle_frame() directly; the socket loop lives in gateway.cpp.
 #include <arpa/inet.h>
 #include <cstring>
 #include <functional>
@@ -188,6 +188,7 @@ struct Connection {
     lobnet::FrameBuffer  frames{};
     std::vector<std::uint8_t> outbox{}; // pending bytes, capped at kMaxOutbox
     bool                 dead = false;
+    bool                 watching_writes = false; // see the sweep in gateway.cpp
 };
 
 inline constexpr std::size_t kMaxOutbox = 64 * 1024;

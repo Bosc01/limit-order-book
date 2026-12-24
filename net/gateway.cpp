@@ -9,7 +9,7 @@
 //     numbers, so a subscriber can detect a gap. A lost book snapshot is
 //     superseded by the next one; a lost trade is gone.
 //
-// One thread, one poll() loop, the engine called inline.
+// One thread, one epoll (Linux) or kqueue (macOS) loop, the engine called inline.
 //
 // The peer is untrusted:
 //   * every frame is length-checked and field-decoded with bounds checks;
@@ -31,15 +31,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <list>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
-#include <vector>
 
 #include "gateway.hpp"
+#include "poller.hpp"
 
 using namespace lobnet;
 
@@ -122,7 +122,13 @@ int main(int argc, char** argv) {
     std::printf("gateway: orders on tcp/127.0.0.1:%u, feed to udp/%s:%u\n",
                 port, udp_ip.c_str(), udp_port);
 
-    std::vector<Connection> conns;
+    Poller poller;
+    if (!poller.ok() || !poller.add(listener, nullptr)) {
+        std::perror("poller");
+        return 1;
+    }
+
+    std::list<Connection> conns; // the poller holds pointers to these
     lob::Owner next_owner = 1;
 
     // Route STP kill notifications back to the owning client as an
@@ -135,43 +141,32 @@ int main(int argc, char** argv) {
             }
     };
 
-    std::vector<pollfd> pfds;
     while (!g_stop) {
-        pfds.clear();
-        pfds.push_back({listener, POLLIN, 0});
-        for (auto& c : conns) {
-            short ev = POLLIN;
-            if (!c.outbox.empty()) ev |= POLLOUT;
-            pfds.push_back({c.fd, ev, 0});
-        }
-        const int rc = ::poll(pfds.data(), nfds_t(pfds.size()), 250);
-        if (rc < 0) {
+        const int ready = poller.wait(250);
+        if (ready < 0) {
             if (errno == EINTR) continue;
-            std::perror("poll");
+            std::perror("poller wait");
             break;
         }
 
-        if (pfds[0].revents & POLLIN) {
-            const int cfd = ::accept(listener, nullptr, nullptr);
-            if (cfd >= 0) {
+        for (int i = 0; i < ready; ++i) {
+            const Poller::Event ev = poller.event(i);
+            if (!ev.tag) { // the listener
+                const int cfd = ::accept(listener, nullptr, nullptr);
+                if (cfd < 0) continue;
                 set_nonblock(cfd);
                 const int one = 1;
                 setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-                Connection c;
+                Connection& c = conns.emplace_back();
                 c.fd    = cfd;
                 c.owner = next_owner++;
-                conns.push_back(std::move(c));
-                std::printf("gateway: client %u connected\n", conns.back().owner);
+                std::printf("gateway: client %u connected\n", c.owner);
+                if (!poller.add(cfd, &c)) c.dead = true;
+                continue;
             }
-        }
-
-        // pfds covers the connections that existed when poll() ran; one
-        // accepted above is polled from the next iteration.
-        for (std::size_t i = 0; i + 1 < pfds.size(); ++i) {
-            Connection& c = conns[i];
-            const auto& p = pfds[i + 1];
-            if (p.revents & (POLLERR | POLLHUP)) { c.dead = true; continue; }
-            if (p.revents & POLLIN) {
+            Connection& c = *static_cast<Connection*>(ev.tag);
+            if (ev.hangup) { c.dead = true; continue; }
+            if (ev.readable) {
                 std::uint8_t buf[4096];
                 while (true) {
                     const ssize_t n = ::recv(c.fd, buf, sizeof(buf), 0);
@@ -191,19 +186,23 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
-            if (!c.dead && (p.revents & POLLOUT)) flush_outbox(c);
             if (!c.dead && !c.outbox.empty()) flush_outbox(c);
         }
 
-        for (std::size_t i = conns.size(); i-- > 0;) {
-            if (conns[i].dead) {
-                flush_outbox(conns[i]); // best effort: reports already earned
-                const std::size_t n = cancel_on_disconnect(book, feed, conns[i].owner);
-                std::printf("gateway: client %u disconnected, %zu orders canceled\n",
-                            conns[i].owner, n);
-                ::close(conns[i].fd);
-                conns.erase(conns.begin() + long(i));
+        for (auto it = conns.begin(); it != conns.end();) {
+            Connection& c = *it;
+            // Watch for room to write only while reports are waiting for it.
+            if (!c.dead && c.outbox.empty() == c.watching_writes) {
+                c.watching_writes = !c.watching_writes;
+                if (!poller.watch_writes(c.fd, &c, c.watching_writes)) c.dead = true;
             }
+            if (!c.dead) { ++it; continue; }
+            flush_outbox(c); // best effort: reports already earned
+            const std::size_t n = cancel_on_disconnect(book, feed, c.owner);
+            std::printf("gateway: client %u disconnected, %zu orders canceled\n",
+                        c.owner, n);
+            ::close(c.fd);
+            it = conns.erase(it);
         }
     }
 
