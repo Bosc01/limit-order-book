@@ -191,9 +191,10 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
-            if (!c.dead && (p.revents & POLLOUT)) flush_outbox(c);
-            if (!c.dead && !c.outbox.empty()) flush_outbox(c);
         }
+        // Every report of this cycle goes out in one pass, after every read.
+        for (auto& c : conns)
+            if (!c.dead && !c.outbox.empty()) flush_outbox(c);
 
         for (std::size_t i = conns.size(); i-- > 0;) {
             if (conns[i].dead) {
