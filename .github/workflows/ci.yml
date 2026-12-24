@@ -14,6 +14,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      - name: zlib headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -26,6 +29,8 @@ jobs:
           grep -q "heap allocations in measured region: 0 " /tmp/bench.out
       - name: Network smoke test
         run: ./scripts/net_smoke.sh build
+      - name: ITCH replay on a synthetic file
+        run: ./scripts/itch_synthetic.sh build
       - name: README tables match the saved runs
         run: python3 scripts/results.py readme --check
       - name: Property and differential tests catch broken engines
@@ -36,6 +41,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: zlib headers
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - name: Configure with UBSan
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DLOB_SANITIZE=undefined
       - name: Build

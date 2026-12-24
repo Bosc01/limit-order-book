@@ -64,6 +64,17 @@ endforeach()
 find_package(Threads REQUIRED)
 target_link_libraries(order_client PRIVATE Threads::Threads) # --clients load mode
 
+# ---- NASDAQ ITCH replay -----------------------------------------------------
+find_package(ZLIB REQUIRED) # the data files are gzipped
+add_executable(itch_replay itch/main.cpp)
+target_include_directories(itch_replay PRIVATE include .)
+target_compile_options(itch_replay PRIVATE ${LOB_HOT_FLAGS})
+target_link_libraries(itch_replay PRIVATE ZLIB::ZLIB)
+# Writes the synthetic day that CI replays.
+add_executable(itch_synth tests/itch_synth.cpp)
+target_include_directories(itch_synth PRIVATE include .)
+target_link_libraries(itch_synth PRIVATE ZLIB::ZLIB)
+
 add_executable(lob_tests
   tests/engine_semantics_test.cpp
   tests/v1_features_test.cpp
@@ -74,10 +85,11 @@ add_executable(lob_tests
   tests/gateway_test.cpp
   tests/differential_test.cpp
   tests/property_test.cpp
+  tests/itch_test.cpp
 )
 target_include_directories(lob_tests PRIVATE include bench .)
 target_compile_options(lob_tests PRIVATE -O1 -g -Wall -Wextra)
-target_link_libraries(lob_tests PRIVATE GTest::gtest_main)
+target_link_libraries(lob_tests PRIVATE GTest::gtest_main ZLIB::ZLIB)
 
 if(LOB_SANITIZE)
   string(REPLACE "," ";" _san_list "${LOB_SANITIZE}")
