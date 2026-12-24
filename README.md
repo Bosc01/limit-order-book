@@ -9,7 +9,8 @@ engine in `engines/`: seven engines, so six steps, each measured against the
 one before it on the same workload. Two of the six steps, v3 and v4,
 measured no change. Correctness is checked against `naive`: every engine
 replays the benchmark workload in lockstep with it, and randomized property
-tests audit the final engine after every operation.
+tests audit the final engine after every operation. It is also checked
+against a real exchange, by [replaying a NASDAQ day](#against-nasdaq).
 
 Final engine (`include/lob/`) on an Apple M5, one thread, median of five runs
 of 2M operations (seed 42: 45% passive limit, 10% crossing limit, 5% market,
@@ -187,9 +188,10 @@ the previous engine; "ranges overlap" marks the others.
 
 ## Verification
 
-434 GoogleTest cases, the suite CI runs on Linux, on macOS, and under UBSan.
-llvm-cov measures 97.4% line and 98.9% function coverage over the engines,
-the wire protocol, and the gateway's order handling
+450 GoogleTest cases. CI runs the suite on Linux and under UBSan.
+In October 2026, before the NASDAQ replay and the open-loop client were added,
+llvm-cov measured 97.4% line and 98.9% function coverage over the engines, the
+wire protocol, and the gateway's order handling
 (`results/coverage-2026-10-28.txt`). The socket loop in `net/gateway.cpp` is
 not in the test binary; `scripts/net_smoke.sh` exercises it, unmeasured.
 
@@ -245,6 +247,41 @@ not in the test binary; `scripts/net_smoke.sh` exercises it, unmeasured.
   previous message's taker side. The middle three have regression tests in
   `tests/gateway_test.cpp`. The poll-loop fix is in the socket loop, outside
   the test binary, and the taker-side fix has no test yet.
+
+## Against NASDAQ
+
+One day of NASDAQ TotalView-ITCH 5.0 (30 December 2019), replayed through the
+final engine. For each visible execution in continuous trading, the question
+is whether NASDAQ traded the resting order that this engine would have picked.
+When it did, an IOC of the same size is sent and the engine must fill that
+order for that size.
+
+<!-- BEGIN generated: itch-agreement -->
+| symbol | visible executions, continuous trading | same order | agreement | received earlier than displayed | traded at a better price than displayed | any other reason |
+|---|---|---|---|---|---|---|
+| AAPL | 60,521 | 59,762 | 98.745% | 651 | 108 | 0 |
+| MSFT | 35,305 | 33,716 | 95.499% | 1,075 | 514 | 0 |
+| AMD | 37,788 | 36,550 | 96.723% | 411 | 827 | 0 |
+| INTC | 19,396 | 18,875 | 97.313% | 20 | 501 | 0 |
+| CSCO | 11,987 | 11,551 | 96.362% | 94 | 342 | 0 |
+| all | 164,997 | 160,454 | 97.246% | 2,251 | 2,292 | 0 |
+<!-- END generated -->
+
+<!-- BEGIN generated: itch-alone -->
+62,242 of the 164,997 executions had only one visible order at the best price, so agreement was certain there. Of the other 102,755, the engine agreed on 98,212 (95.57%).
+<!-- END generated -->
+
+The last three columns of the table are the disagreements. None skipped a
+better price; all are about the queue at the best price. The engine ranks
+orders by when the feed displays them. Some orders received before the open are displayed at the
+opening cross or just after it, and NASDAQ traded them ahead of orders
+displayed sooner. Others traded at a better price than the one they
+displayed. The engine never differed from a separate reference book built
+from the same feed.
+
+The limits: one day, five liquid stocks, visible orders only. Hidden orders
+appear only as trade messages after the fact. Method, crosses, book
+comparisons, and examples with order references: [docs/itch.md](docs/itch.md).
 
 ## Gateway and feed
 
@@ -321,14 +358,14 @@ offered rate did not measurably change.
 
 ## Build and run
 
-CMake 3.20+ and a C++20 compiler. GoogleTest is fetched at configure time
+CMake 3.20+, a C++20 compiler, and zlib. GoogleTest is fetched at configure time
 unless a copy is in `third_party/`.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 
-./build/lob_tests                            # 434 tests
+./build/lob_tests                            # 450 tests
 ./build/bench final                          # one run of the final engine
 ./build/bench naive                          # the reference engine
 ./scripts/bench_report.sh mine final=build   # five runs saved under results/mine/
@@ -337,6 +374,8 @@ python3 scripts/results.py readme            # regenerate the tables from result
 ./scripts/net_smoke.sh build                 # gateway, feed, and client end to end
 ./scripts/gateway_load.sh mygw final=build   # closed and open loop load, runs saved under results/mygw/
 ./scripts/gateway_profile.sh myprof build    # Linux: flame graph, time by stage, system call counts
+./scripts/itch_synthetic.sh build            # ITCH replay on a synthetic file
+./scripts/itch_replay.sh FILE.gz             # replay a NASDAQ day, writes results/itch/
 
 # sanitizers apply to the test binary only
 cmake -B build-san -DLOB_SANITIZE=address,undefined
@@ -357,11 +396,13 @@ include/lob/   final engine: order_book.hpp, pool.hpp, id_map.hpp, types.hpp
 engines/       naive_book.hpp (reference) and book_v1.hpp .. book_v5.hpp
 bench/         harness: clock, workload, stats, allocation counter, driver
 net/           protocol.hpp, framing.hpp, gateway, order_client, feed_client
+itch/          NASDAQ ITCH 5.0 parser, streaming reader, reference book, replay
 tests/         typed, differential, property, and fuzz suites
 scripts/       bench_report.sh, results.py, profile.py, net_smoke.sh,
-               gateway_load.sh, gateway_profile.sh, gateway_stages.py
-docs/          benchmarks.md
-results/       one directory of JSON runs per batch, profiles, earlier CSVs
+               gateway_load.sh, gateway_profile.sh, gateway_stages.py,
+               itch_replay.sh
+docs/          benchmarks.md, gateway-profile.md, itch.md
+results/       one directory of JSON runs per batch, the NASDAQ replay, profiles, CSVs
 ```
 
 ## Limitations

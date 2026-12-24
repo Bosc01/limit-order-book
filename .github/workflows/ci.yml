@@ -7,13 +7,11 @@ on:
 
 jobs:
   build-and-test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: zlib headers
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -28,16 +26,19 @@ jobs:
         run: ./scripts/net_smoke.sh build
       - name: Gateway script bookkeeping (stubs, no load)
         run: ./scripts/gateway_scripts_test.sh
+      - name: ITCH replay on a synthetic file
+        run: ./scripts/itch_synthetic.sh build
       - name: README tables match the saved runs
         run: python3 scripts/results.py readme --check
       - name: Property and differential tests catch broken engines
-        if: runner.os == 'Linux'
         run: ./scripts/mutation_check.sh
 
   ubsan:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: zlib headers
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - name: Configure with UBSan
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DLOB_SANITIZE=undefined
       - name: Build
