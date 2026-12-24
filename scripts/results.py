@@ -3,13 +3,15 @@
 
   scripts/results.py summary results/BATCH   medians and spread of one batch
   scripts/results.py readme [--check]        rewrite the generated blocks in
-                                             README.md and docs/benchmarks.md;
+                                             README.md, docs/benchmarks.md, and
+                                             docs/itch.md;
                                              --check only reports whether
                                              they are stale
 
 A batch directory holds NAME-I.json runs written by scripts/bench_report.sh,
 builds.txt (name, engine, and commit of each entry), and optionally
 notes.txt (an entry name, a space, then a description of that entry).
+results/itch/ holds one JSON file for each symbol of the NASDAQ replay.
 Every number between "BEGIN generated" and "END generated" in those files
 comes from these files.
 """
@@ -252,13 +254,138 @@ def progression(batch):
     return "\n".join(lines) + "\n"
 
 
-BLOCKS = {"headline": headline, "operations": operations,
+# --- ITCH replay ------------------------------------------------------------
+
+def itch_load():
+    d = ROOT / "results" / "itch"
+    symbols = (ROOT / "itch" / "symbols.txt").read_text().split()
+    runs = [json.loads((d / f"{s}.json").read_text()) for s in symbols]
+    if len({(r["data_md5"], r["commit"]) for r in runs}) != 1:
+        sys.exit(f"{d}: the files come from different runs")
+    for r in runs:
+        for phase, t in r["executions"].items():
+            if t["agreed"] + sum(t["disagreed"].values()) != t["checked"]:
+                sys.exit(f"{d}/{r['symbol']}.json: {phase} does not add up")
+    return runs
+
+
+def share(part, whole):
+    return "n/a" if whole == 0 else f"{down(100.0 * part / whole, 3)}%"
+
+
+def itch_rows(runs, row):
+    """One line per symbol, then the same line over their sum."""
+    def add(a, b):
+        return {k: add(a[k], b[k]) if isinstance(a[k], dict) else a[k] + b[k] for k in a}
+    ex = [r["executions"] for r in runs]
+    total = ex[0]
+    for e in ex[1:]:
+        total = add(total, e)
+    return [row(r["symbol"], e) for r, e in zip(runs, ex)] + [row("all", total)]
+
+
+def itch_agreement():
+    def row(name, e):
+        c, d = e["continuous"], e["continuous"]["disagreed"]
+        early, priced = d["behind_received_earlier"], d["behind_traded_at_better_price"]
+        return (f"| {name} | {c['checked']:,} | {c['agreed']:,} | "
+                f"{share(c['agreed'], c['checked'])} | {early:,} | {priced:,} | "
+                f"{sum(d.values()) - early - priced:,} |")
+    return "\n".join([
+        "| symbol | visible executions, continuous trading | same order | agreement | "
+        "received earlier than displayed | traded at a better price than displayed | "
+        "any other reason |",
+        "|---|---|---|---|---|---|---|",
+        *itch_rows(itch_load(), row)]) + "\n"
+
+
+def itch_receipt():
+    def row(name, e):
+        c = e["continuous"]
+        return (f"| {name} | {c['at_displayed_price']:,} | {c['lowest_reference_first']:,} | "
+                f"{share(c['lowest_reference_first'], c['at_displayed_price'])} | "
+                f"{c['alone_at_best_price']:,} of {c['checked']:,} |")
+    return "\n".join([
+        "| symbol | executions at the displayed price | named the lowest reference | share | "
+        "all executions with one visible order at the best price |",
+        "|---|---|---|---|---|",
+        *itch_rows(itch_load(), row)]) + "\n"
+
+
+def itch_phases():
+    phases = ["pre_market", "regular_hours", "after_hours", "opening_cross", "closing_cross",
+              "halt_cross", "not_trading"]
+
+    def row(name, e):
+        cells = [f"{e[p]['agreed']:,} of {e[p]['checked']:,}" for p in phases]
+        c = e["continuous"]
+        cells.append(f"{c['non_printable_agreed']:,} of {c['non_printable_checked']:,}")
+        return f"| {name} | " + " | ".join(cells) + " |"
+    return "\n".join([
+        "| symbol | " + " | ".join(p.replace("_", " ") for p in phases) +
+        " | continuous, non-printable |",
+        "|---" * (len(phases) + 2) + "|",
+        *itch_rows(itch_load(), row)]) + "\n"
+
+
+def itch_books():
+    lines = [
+        "| symbol | band, dollars | orders added | outside the band | not on a cent | "
+        "crossing on arrival | best prices and level | first in queue | whole book | "
+        "mismatches |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in itch_load():
+        o, b, k = r["orders"], r["band"], r["book_comparisons"]
+        bad = sum(v for name, v in k.items() if name.endswith(("mismatches", "errors")))
+        lines.append(
+            f"| {r['symbol']} | {b['low']:.2f} to {b['high_exclusive'] - 0.01:.2f} | "
+            f"{o['added']:,} | {o['outside_band']:,} | {o['off_tick']:,} | "
+            f"{o['crossed_on_arrival']:,} | {k['best_and_level']:,} | {k['first_in_queue']:,} | "
+            f"{k['full_book']:,} | {bad:,} |")
+    return "\n".join(lines) + "\n"
+
+
+def itch_examples():
+    """The first disagreement of each kind for each symbol."""
+    def clock(ns):
+        s = ns // 10 ** 9
+        return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}.{ns % 10 ** 9:09d}"
+    lines = [
+        "| symbol | executed | order | displayed | side, displayed price | traded at | "
+        "order ahead of it | displayed | opening cross |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for reason in ("behind_received_earlier", "behind_traded_at_better_price"):
+        for r in itch_load():
+            x = next((x for x in r["examples"] if x["reason"] == reason), None)
+            if x is None:
+                continue
+            opening = next(c["timestamp_ns"] for c in r["crosses"] if c["type"] == "O")
+            lines.append(
+                f"| {r['symbol']} | {clock(x['timestamp_ns'])} | {x['order']} | "
+                f"{clock(x['added_ns'])} | {x['side']} {x['price']:.2f} | "
+                f"{x['execution_price']:.4f} | {x['engine_first']} | "
+                f"{clock(x['engine_first_added_ns'])} | {clock(opening)} |")
+    return "\n".join(lines) + "\n"
+
+
+def itch_source():
+    r = itch_load()[0]
+    return (f"File `{r['data_file']}`, MD5 `{r['data_md5']}` ({r['data_md5_check']}), "
+            f"{r['file_messages']['total']:,} messages, replayed at commit `{r['commit']}`.\n")
+
+
+BLOCKS = {"itch-agreement": itch_agreement, "itch-receipt": itch_receipt,
+          "itch-phases": itch_phases, "itch-books": itch_books,
+          "itch-examples": itch_examples, "itch-source": itch_source,
+          "headline": headline, "operations": operations,
           "attempts": attempts, "progression": progression}
 BLOCK = re.compile(r"(<!-- BEGIN generated: (?P<args>[^>]*?) -->\n)(?P<body>.*?)"
                    r"(<!-- END generated -->)", re.S)
 
 
-DOCS = ["README.md", "docs/benchmarks.md"]
+DOCS = ["README.md", "docs/benchmarks.md", "docs/itch.md"]
 
 
 def readme(check):
