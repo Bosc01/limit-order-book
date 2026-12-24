@@ -2,10 +2,12 @@
 // no client can cancel, amend, or detect another client's orders; a dropped
 // connection's orders leave the book with it. Frames go straight into
 // handle_frame(); exec reports are read back from the connection's outbox.
-// No sockets are opened.
+// No sockets are opened, except by the feed test at the end.
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -288,6 +290,49 @@ TEST(GatewayReports, FramesAfterAPoisonedFrameAreNotExecuted) {
     const auto r = replies(a);
     ASSERT_EQ(r.size(), 1u); // the first order's report is still owed
     EXPECT_EQ(r[0].status, ExecStatus::Accepted);
+}
+
+// More datagrams than one queue holds, from trades and books mixed: a
+// subscriber gets every one, in publishing order, with no sequence gap.
+TEST(GatewayFeed, QueuedDatagramsArriveCompleteAndInOrder) {
+    const int sub = ::socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(sub, 0);
+    sockaddr_in addr{};
+    addr.sin_family      = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    ASSERT_EQ(::bind(sub, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    ASSERT_EQ(::getsockname(sub, reinterpret_cast<sockaddr*>(&addr), &len), 0);
+    const timeval wait{5, 0};
+    ::setsockopt(sub, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+
+    Engine book;
+    ASSERT_TRUE(book.listener().open("127.0.0.1", ntohs(addr.sin_port)));
+    Connection a{.owner = 1}, b{.owner = 2};
+    // Each pair rests an order and trades it: book, trade, book.
+    for (lob::OrderId id = 1; id <= 30; ++id) {
+        request(book, a, NewOrderMsg{id, 100, 10, Side::Ask, Tif::GTC});
+        request(book, b, NewOrderMsg{id, 100, 10, Side::Bid, Tif::GTC});
+    }
+    book.listener().flush();
+
+    for (std::uint64_t seq = 1; seq <= 90; ++seq) {
+        std::uint8_t buf[512];
+        const ssize_t n = ::recv(sub, buf, sizeof(buf), 0);
+        ASSERT_GT(n, ssize_t(kHeaderLen)) << "datagram " << seq;
+        const std::uint8_t* body = buf + kHeaderLen;
+        const std::size_t   size = std::size_t(n) - kHeaderLen;
+        if (seq % 3 == 2) {
+            const auto t = decode_trade(body, size);
+            ASSERT_TRUE(t.has_value()) << "datagram " << seq;
+            EXPECT_EQ(t->seq, seq);
+        } else {
+            const auto m = decode_book(body, size);
+            ASSERT_TRUE(m.has_value()) << "datagram " << seq;
+            EXPECT_EQ(m->seq, seq);
+        }
+    }
+    ::close(sub);
 }
 
 } // namespace

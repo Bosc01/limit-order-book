@@ -205,6 +205,7 @@ int main(int argc, char** argv) {
                 conns.erase(conns.begin() + long(i));
             }
         }
+        feed.flush(); // everything this cycle published, in one call on Linux
     }
 
     for (auto& c : conns) ::close(c.fd);
