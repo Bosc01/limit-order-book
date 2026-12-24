@@ -238,7 +238,7 @@ TEST(ItchReplay, SyntheticDay) {
     EXPECT_EQ(c.agreed, e.agreed);
     EXPECT_EQ(c.with_price, 1u);
     EXPECT_EQ(c.with_price_agreed, 1u);
-    EXPECT_EQ(c.reasons[itch::kBehindQueue], e.behind);
+    EXPECT_EQ(c.reasons[itch::kBehindOther], e.behind);
     EXPECT_EQ(c.reasons[itch::kBetterPrice], e.better);
     EXPECT_EQ(c.reasons[itch::kOutsideBand], e.outside_band);
     EXPECT_EQ(c.reasons[itch::kOffTick], e.off_tick);
@@ -247,7 +247,6 @@ TEST(ItchReplay, SyntheticDay) {
     EXPECT_EQ(r.phases[itch::kOpenCross].checked, 2u);
     EXPECT_EQ(r.phases[itch::kHaltCross].checked, 1u);
     EXPECT_EQ(r.phases[itch::kCloseCross].checked, 1u);
-    EXPECT_EQ(r.phases[itch::kLoneNonPrint].checked, 0u);
     EXPECT_EQ(r.phases[itch::kNotTrading].checked, 0u);
     EXPECT_EQ(r.adds_crossed, 2u);
     EXPECT_EQ(r.crossed_released, 2u);
@@ -262,7 +261,7 @@ TEST(ItchReplay, SyntheticDay) {
     ASSERT_NE(run.symbols[0].replayer->reference().find(103), nullptr);
     EXPECT_EQ(run.symbols[0].replayer->reference().find(103)->qty, 40u);
 
-    const auto& behind = r.examples[itch::kBehindQueue];
+    const auto& behind = r.examples[itch::kBehindOther];
     ASSERT_EQ(behind.size(), 1u);
     EXPECT_EQ(behind[0].ref, 107u);
     EXPECT_EQ(behind[0].front_ref, 106u);
@@ -284,8 +283,54 @@ TEST(ItchReplay, ExecutionWhileHaltedIsCountedApart) {
     for (const Msg& m : read_all(s.out).msgs) rp.apply(m);
     const itch::Results& r = rp.finish();
     EXPECT_EQ(r.continuous().checked, 0u);
-    EXPECT_EQ(r.phases[itch::kNotTrading].checked, 1u);
-    EXPECT_EQ(r.phases[itch::kLoneNonPrint].checked, 1u);
+    EXPECT_EQ(r.phases[itch::kNotTrading].checked, 2u);
+}
+
+// Non-printable alone does not make a cross: the cross trade must carry the
+// same timestamp. Otherwise the execution stays in the main number.
+TEST(ItchReplay, NonPrintableOutsideACrossIsContinuous) {
+    Stream s;
+    s.now = 10;
+    s.trading(1, "T", 'T');
+    s.add(1, 5, 'B', 40, 1'000'000);
+    s.system('Q');
+    s.now = 20;
+    s.exec_at(1, 5, 10, 'N', 1'000'000);
+    s.now = 30;
+    s.exec_at(1, 5, 10, 'N', 1'000'000);
+    s.exec_at(1, 5, 10, 'N', 1'000'000);
+    s.cross(1, 20, 1'000'000, 'C');
+    s.now = 40;
+    s.exec_at(1, 5, 10, 'N', 1'000'000); // the last message of the day
+    itch::Replayer rp(1, 20'000);
+    for (const Msg& m : read_all(s.out).msgs) rp.apply(m);
+    const itch::Results& r = rp.finish();
+    EXPECT_EQ(r.phases[itch::kRegular].checked, 2u);
+    EXPECT_EQ(r.phases[itch::kRegular].non_printable_agreed, 2u);
+    EXPECT_EQ(r.phases[itch::kCloseCross].checked, 2u);
+}
+
+TEST(ItchReplay, ReasonsForAnOrderBehindTheQueue) {
+    Stream s;
+    s.trading(1, "T", 'T');
+    s.add(1, 50, 'S', 10, 1'000'000);
+    s.add(1, 20, 'S', 30, 1'000'000);     // received before 50, displayed after
+    s.add(1, 60, 'S', 30, 1'000'000);
+    s.exec(1, 20, 10);                    // lowest reference
+    s.exec_at(1, 60, 10, 'Y', 999'900);   // sold a cent lower than displayed
+    s.exec_at(1, 60, 10, 'Y', 1'000'100); // a cent higher: explains nothing
+    s.exec(1, 60, 10);
+    s.exec(1, 50, 10);                    // agrees, and is not the lowest
+    itch::Replayer rp(1, 20'000);
+    for (const Msg& m : read_all(s.out).msgs) rp.apply(m);
+    const itch::Tally t = rp.finish().continuous();
+    EXPECT_EQ(t.reasons[itch::kBehindEarlier], 1u);
+    EXPECT_EQ(t.reasons[itch::kBehindPriced], 1u);
+    EXPECT_EQ(t.reasons[itch::kBehindOther], 2u);
+    EXPECT_EQ(t.agreed, 1u);
+    EXPECT_EQ(t.at_display, 3u);
+    EXPECT_EQ(t.lowest_ref_first, 1u);
+    EXPECT_EQ(t.alone, 0u);
 }
 
 // A random feed whose correct answers come from a linear search over every

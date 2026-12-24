@@ -109,7 +109,11 @@ private:
 // Why an execution did not match the engine's choice.
 enum Reason {
     kBetterPrice,  // the engine holds a better-priced order on that side
-    kBehindQueue,  // right price, but an older order is ahead of it
+    // Right price, but an order that appeared earlier is ahead of it:
+    kBehindPriced, //   it traded at a better price than it displayed
+    kBehindEarlier,//   its reference is the lowest at that price, so the
+                   //   exchange received it first and displayed it later
+    kBehindOther,  //   neither
     kOutsideBand,  // parked: price outside the engine's band
     kOffTick,      // parked: price not on a whole cent
     kCrossedBook,  // parked: it would have matched on arrival
@@ -118,8 +122,9 @@ enum Reason {
     kReasons
 };
 inline constexpr const char* kReasonName[kReasons] = {
-    "better_price_in_book", "behind_in_queue", "outside_band", "off_tick",
-    "held_crossed_book",    "unknown_order",   "engine_fill_wrong"};
+    "better_price_in_book", "behind_traded_at_better_price", "behind_received_earlier",
+    "behind_other",         "outside_band",                  "off_tick",
+    "held_crossed_book",    "unknown_order",                 "engine_fill_wrong"};
 
 // How an execution is classified. The first three are continuous trading
 // and make up the main number.
@@ -127,21 +132,28 @@ enum Phase {
     kPreMarket,   // before the feed's start-of-market-hours event
     kRegular,     // between the start- and end-of-market-hours events
     kAfterHours,  // after the end-of-market-hours event
-    kOpenCross,   // non-printable, followed by a cross trade of type O
+    kOpenCross,   // non-printable, with the timestamp of a type O cross trade
     kCloseCross,  // the same, type C
     kHaltCross,   // the same, type H
-    kLoneNonPrint,// non-printable with no cross trade after it
-    kNotTrading,  // printable while the stock was halted, paused or quoting
+    kNotTrading,  // no cross, but the stock was halted, paused or quoting
     kPhases
 };
 inline constexpr int kContinuousPhases = 3;
 inline constexpr const char* kPhaseName[kPhases] = {
-    "pre_market",    "regular_hours", "after_hours",       "opening_cross",
-    "closing_cross", "halt_cross",    "non_printable_only", "not_trading"};
+    "pre_market",    "regular_hours", "after_hours", "opening_cross",
+    "closing_cross", "halt_cross",    "not_trading"};
 
 struct Tally {
     std::uint64_t checked = 0, agreed = 0;
-    std::uint64_t with_price = 0, with_price_agreed = 0; // C messages within the above
+    // Parts of the above: C messages, and C messages marked non-printable.
+    std::uint64_t with_price = 0, with_price_agreed = 0;
+    std::uint64_t non_printable = 0, non_printable_agreed = 0;
+    // Executions at the displayed price (E messages), and how many of them
+    // named the lowest reference at the best visible price.
+    std::uint64_t at_display = 0, lowest_ref_first = 0;
+    // Executions with one visible order at the best price, where time
+    // priority had nothing to decide.
+    std::uint64_t alone = 0;
     std::array<std::uint64_t, kReasons> reasons{};
 
     void add(const Tally& t) {
@@ -149,14 +161,20 @@ struct Tally {
         agreed += t.agreed;
         with_price += t.with_price;
         with_price_agreed += t.with_price_agreed;
+        non_printable += t.non_printable;
+        non_printable_agreed += t.non_printable_agreed;
+        at_display += t.at_display;
+        lowest_ref_first += t.lowest_ref_first;
+        alone += t.alone;
         for (int i = 0; i < kReasons; ++i) reasons[i] += t.reasons[i];
     }
 };
 
 struct Disagreement {
     Reason        reason;
-    Phase         phase;
-    char          type; // E or C
+    Phase         phase; // for a non-printable C, the session: it may be in a cross
+    char          type;  // E or C
+    bool          printable;
     std::uint64_t ts, ref, match, shares;
     Order         order; // as it stood before the execution
     std::uint32_t exec_price;
@@ -181,6 +199,9 @@ struct Results {
     std::uint64_t top_checks_while_crossed = 0;
     std::uint64_t front_checks = 0, front_mismatches = 0;
     std::uint64_t full_checks = 0, full_mismatches = 0;
+
+    struct Cross { char type; std::uint64_t ts, shares; std::uint32_t price; };
+    std::vector<Cross> crosses;
 
     Tally continuous() const {
         Tally t;
@@ -225,7 +246,10 @@ public:
         ++r_.messages[std::uint8_t(m.type)];
         switch (m.type) {
             case 'H': trading_ = m.code == 'T'; return;
-            case 'Q': cross_done(m.code); return;
+            case 'Q':
+                r_.crosses.push_back({m.code, m.ts, m.shares, m.price});
+                cross_done(m);
+                return;
             case 'A':
             case 'F':
                 add({m.ref, m.side, m.price, std::uint32_t(m.shares), m.ts});
@@ -244,8 +268,7 @@ public:
             ++r_.unknown_refs;
             if (m.type == 'E' || m.type == 'C') {
                 Tally& t = tally_for(m);
-                ++t.checked;
-                if (m.type == 'C') ++t.with_price;
+                count(t, m);
                 ++t.reasons[kUnknownOrder];
             }
             return;
@@ -269,7 +292,7 @@ public:
     }
 
     const Results& finish() {
-        flush_pending(kLoneNonPrint);
+        flush_pending(pending_phase_);
         full_check();
         return r_;
     }
@@ -357,34 +380,58 @@ private:
         ref_.reduce(o.ref, qty);
     }
 
-    // A non-printable execution belongs to a cross, and the cross trade that
-    // names the cross comes after it, so those wait in pending_.
-    Phase phase_of(const Msg& m) const {
-        return m.type == 'C' && !m.printable ? kLoneNonPrint
-               : !trading_                   ? kNotTrading
-                                             : session_;
-    }
+    // A cross trade comes after the executions it covers and carries the same
+    // timestamp. Non-printable executions wait in pending_ until the next
+    // message shows whether they were part of a cross. If not, they are
+    // ordinary executions and count in the session they happened in.
+    Phase session() const { return trading_ ? session_ : kNotTrading; }
     Tally& tally_for(const Msg& m) {
-        const Phase p = phase_of(m);
-        if (p == kLoneNonPrint) return pending_;
-        flush_pending(kLoneNonPrint); // a cross is not interleaved with other trading
-        return r_.phases[p];
+        const bool waits = m.type == 'C' && !m.printable;
+        if (!waits || m.ts != pending_ts_) flush_pending(pending_phase_);
+        if (!waits) return r_.phases[session()];
+        pending_ts_    = m.ts;
+        pending_phase_ = session();
+        return pending_;
     }
     void flush_pending(Phase p) {
         r_.phases[p].add(pending_);
         pending_ = Tally{};
     }
-    void cross_done(char type) {
-        flush_pending(type == 'O'   ? kOpenCross
-                      : type == 'C' ? kCloseCross
-                      : type == 'H' ? kHaltCross
-                                    : kLoneNonPrint);
+    void cross_done(const Msg& m) {
+        const Phase cross = m.code == 'O'   ? kOpenCross
+                            : m.code == 'C' ? kCloseCross
+                            : m.code == 'H' ? kHaltCross
+                                            : pending_phase_;
+        flush_pending(m.ts == pending_ts_ ? cross : pending_phase_);
+    }
+    static void count(Tally& t, const Msg& m) {
+        ++t.checked;
+        t.with_price += m.type == 'C';
+        t.non_printable += !m.printable;
+        t.at_display += m.type == 'E';
+    }
+
+    // The best visible price: its lowest reference and number of orders.
+    struct TopLevel { std::uint64_t lowest_ref, orders; };
+    TopLevel top_level(lob::Side s) const {
+        TopLevel   top{~std::uint64_t{0}, 0};
+        const auto best = ref_.best(s);
+        ref_.walk(s, [&](const Order& o) {
+            if (o.price != best) return false;
+            top.lowest_ref = std::min(top.lowest_ref, o.ref);
+            ++top.orders;
+            return true;
+        });
+        return top;
     }
 
     void execute(const Msg& m, const Order& o) {
         Tally& t = tally_for(m);
-        ++t.checked;
-        if (m.type == 'C') ++t.with_price;
+        count(t, m);
+        const TopLevel top    = top_level(o.side);
+        const bool     lowest = top.lowest_ref == o.ref;
+        if (top.orders == 1) ++t.alone;
+        if (m.type == 'E' && lowest) ++t.lowest_ref_first;
         if (m.shares == 0 || m.shares > o.qty) ++r_.bad_share_counts;
         const auto qty = std::uint32_t(std::min<std::uint64_t>(m.shares, o.qty));
 
@@ -395,7 +442,10 @@ private:
         const auto parked = why_parked_.find(o.ref);
         if (parked != why_parked_.end())                  why = parked->second;
         else if (front != o.ref)
-            why = engine_best(o.side) == tick(o.price) ? kBehindQueue : kBetterPrice;
+            why = engine_best(o.side) != tick(o.price)                 ? kBetterPrice
+                  : m.type == 'C' && better(o.side, m.price, o.price) ? kBehindPriced
+                  : lowest                                            ? kBehindEarlier
+                                                                      : kBehindOther;
 
         if (why == kReasons && qty != 0) {
             // The engine's choice. Send the other side of the trade.
@@ -409,7 +459,8 @@ private:
         }
         if (why == kReasons) {
             ++t.agreed;
-            if (m.type == 'C') ++t.with_price_agreed;
+            t.with_price_agreed += m.type == 'C';
+            t.non_printable_agreed += !m.printable;
             ref_.reduce(o.ref, qty);
             return;
         }
@@ -448,8 +499,9 @@ private:
     void report(const Msg& m, const Order& o, Reason why, lob::OrderId front) {
         Disagreement d{};
         d.reason     = why;
-        d.phase      = phase_of(m);
+        d.phase      = session();
         d.type       = m.type;
+        d.printable  = m.printable;
         d.ts         = m.ts;
         d.ref        = m.ref;
         d.match      = m.match;
@@ -465,10 +517,10 @@ private:
             return true;
         });
         auto& ex = r_.examples[why];
-        if (d.phase < kContinuousPhases && ex.size() < kExamples) ex.push_back(d);
+        if (d.phase < kContinuousPhases && d.printable && ex.size() < kExamples) ex.push_back(d);
         if (log_ != nullptr)
-            std::fprintf(log_, "%u,%s,%s,%c,%llu,%llu,%llu,%llu,%c,%u,%u,%u,%llu,%llu,%u,%u,%llu,%llu,%llu\n",
-                         unsigned(m.locate), kReasonName[why], kPhaseName[d.phase], d.type,
+            std::fprintf(log_, "%u,%s,%s,%c,%d,%llu,%llu,%llu,%llu,%c,%u,%u,%u,%llu,%llu,%u,%u,%llu,%llu,%llu\n",
+                         unsigned(m.locate), kReasonName[why], kPhaseName[d.phase], d.type, int(d.printable),
                          (unsigned long long)d.ts, (unsigned long long)d.match,
                          (unsigned long long)d.ref, (unsigned long long)d.shares,
                          o.side == lob::Side::Bid ? 'B' : 'S', o.price, d.exec_price, o.qty,
@@ -529,7 +581,9 @@ private:
     RefBook                                   parked_; // those not in the engine
     std::unordered_map<std::uint64_t, Reason> why_parked_;
     std::vector<std::uint64_t>                held_; // crossed orders, oldest first
-    Tally                                     pending_;
+    Tally                                     pending_; // non-printables at pending_ts_
+    std::uint64_t                             pending_ts_    = 0;
+    Phase                                     pending_phase_ = kPreMarket;
     Results                                   r_;
     std::uint64_t                             changes_ = 0;
     Phase                                     session_ = kPreMarket;
@@ -560,7 +614,7 @@ inline lob::Price band_hi(std::uint32_t highest_print) {
 }
 
 inline constexpr const char* kLogHeader =
-    "locate,reason,phase,type,ts,match,ref,shares,side,price,exec_price,qty_before,added_ts,"
+    "locate,reason,phase,type,printable,ts,match,ref,shares,side,price,exec_price,qty_before,added_ts,"
     "front_ref,front_price,front_qty,front_added_ts,orders_ahead,shares_ahead\n";
 
 // Two streaming passes: the first finds each symbol's locate code and

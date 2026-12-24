@@ -1,6 +1,6 @@
 // itch_replay: one day of NASDAQ TotalView-ITCH 5.0 through the engine.
-//   itch_replay DATA --symbols FILE --out DIR [--md5 HEX] [--commit HASH]
-//               [--log CSV]
+//   itch_replay DATA --symbols FILE --out DIR [--md5 HEX]
+//               [--md5-check TEXT] [--commit HASH] [--log CSV]
 // DATA may be gzipped. Writes DIR/SYMBOL.json for each symbol. --log writes
 // every disagreement to a CSV; it holds market data, so keep it out of the
 // repository. Exit status is nonzero if the file is damaged, or if the
@@ -30,9 +30,13 @@ void counts_json(std::FILE* f, const std::array<std::uint64_t, 256>& n) {
 void tally_json(std::FILE* f, const char* name, const itch::Tally& t, const char* end) {
     std::fprintf(f, "    \"%s\": {\"checked\": %llu, \"agreed\": %llu, "
                     "\"with_price_checked\": %llu, \"with_price_agreed\": %llu, "
+                    "\"non_printable_checked\": %llu, \"non_printable_agreed\": %llu, "
+                    "\"at_displayed_price\": %llu, \"lowest_reference_first\": %llu, "
+                    "\"alone_at_best_price\": %llu, "
                     "\"disagreed\": {",
                  name, ull(t.checked), ull(t.agreed), ull(t.with_price),
-                 ull(t.with_price_agreed));
+                 ull(t.with_price_agreed), ull(t.non_printable), ull(t.non_printable_agreed),
+                 ull(t.at_display), ull(t.lowest_ref_first), ull(t.alone));
     for (int r = 0; r < itch::kReasons; ++r)
         std::fprintf(f, "%s\"%s\": %llu", r ? ", " : "", itch::kReasonName[r],
                      ull(t.reasons[std::size_t(r)]));
@@ -42,25 +46,27 @@ void tally_json(std::FILE* f, const char* name, const itch::Tally& t, const char
 void example_json(std::FILE* f, const itch::Disagreement& d, const char* end) {
     std::fprintf(f, "    {\"reason\": \"%s\", \"phase\": \"%s\", \"type\": \"%c\", "
                     "\"timestamp_ns\": %llu, \"match\": %llu, \"order\": %llu, \"side\": \"%s\", "
-                    "\"price\": %.4f, \"execution_price\": %.4f, \"shares\": %llu, "
-                    "\"engine_first\": %llu, \"engine_first_price\": %.4f, "
+                    "\"added_ns\": %llu, \"price\": %.4f, \"execution_price\": %.4f, \"shares\": %llu, "
+                    "\"engine_first\": %llu, \"engine_first_added_ns\": %llu, "
                     "\"visible_orders_ahead\": %llu, \"visible_shares_ahead\": %llu}%s\n",
                  itch::kReasonName[d.reason], itch::kPhaseName[d.phase], d.type, ull(d.ts),
                  ull(d.match), ull(d.ref), d.order.side == lob::Side::Bid ? "buy" : "sell",
-                 d.order.price / 1e4, d.exec_price / 1e4, ull(d.shares), ull(d.front_ref),
-                 d.front.price / 1e4, ull(d.orders_ahead), ull(d.shares_ahead), end);
+                 ull(d.order.ts), d.order.price / 1e4, d.exec_price / 1e4, ull(d.shares), ull(d.front_ref),
+                 ull(d.front.ts), ull(d.orders_ahead), ull(d.shares_ahead), end);
 }
 
 bool write_json(const std::string& path, const std::string& data, const std::string& md5,
-                const std::string& commit, const itch::FileRun& run, const itch::SymbolRun& s,
+                const std::string& md5_check, const std::string& commit, const itch::FileRun& run, const itch::SymbolRun& s,
                 const itch::Results& r) {
     std::FILE* f = std::fopen(path.c_str(), "w");
     if (f == nullptr) { std::perror(path.c_str()); return false; }
-    // The command line supplies these three; quotes and backslashes in them
+    // The command line supplies these; quotes and backslashes in them
     // are refused in main().
     std::fprintf(f, "{\n  \"symbol\": \"%s\",\n  \"data_file\": \"%s\",\n  \"data_md5\": \"%s\",\n"
+                    "  \"data_md5_check\": \"%s\",\n"
                     "  \"commit\": \"%s\",\n",
-                 s.symbol.c_str(), data.c_str(), md5.c_str(), commit.c_str());
+                 s.symbol.c_str(), data.c_str(), md5.c_str(), md5_check.c_str(),
+                 commit.c_str());
     std::fprintf(f, "  \"file_messages\": {\"total\": %llu, \"unknown_types\": %llu, \"by_type\": ",
                  ull(run.total), ull(run.unknown_types));
     counts_json(f, run.messages);
@@ -71,7 +77,12 @@ bool write_json(const std::string& path, const std::string& data, const std::str
     for (int p = 0; p < itch::kPhases; ++p)
         tally_json(f, itch::kPhaseName[p], r.phases[std::size_t(p)],
                    p + 1 < itch::kPhases ? "," : "");
-    std::fprintf(f, "  },\n  \"agreed_with_better_order_parked\": %llu,\n",
+    std::fprintf(f, "  },\n  \"crosses\": [");
+    for (std::size_t i = 0; i < r.crosses.size(); ++i)
+        std::fprintf(f, "%s{\"type\": \"%c\", \"timestamp_ns\": %llu, \"shares\": %llu, "
+                        "\"price\": %.4f}", i ? ", " : "", r.crosses[i].type,
+                     ull(r.crosses[i].ts), ull(r.crosses[i].shares), r.crosses[i].price / 1e4);
+    std::fprintf(f, "],\n  \"agreed_with_better_order_parked\": %llu,\n",
                  ull(r.agreed_past_parked));
     std::fprintf(f, "  \"orders\": {\"added\": %llu, \"outside_band\": %llu, \"off_tick\": %llu, "
                     "\"crossed_on_arrival\": %llu, \"crossed_later_entered\": %llu},\n",
@@ -103,14 +114,15 @@ bool write_json(const std::string& path, const std::string& data, const std::str
 
 int usage() {
     std::fprintf(stderr, "usage: itch_replay DATA --symbols FILE --out DIR [--md5 HEX] "
-                         "[--commit HASH] [--log CSV]\n");
+                         "[--md5-check TEXT] [--commit HASH] [--log CSV]\n");
     return 2;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string data, symbols_path, out, md5 = "not recorded", commit = "not recorded", log_path;
+    std::string data, symbols_path, out, md5 = "not recorded", md5_check = "not checked",
+                commit = "not recorded", log_path;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a.rfind("--", 0) != 0) {
@@ -123,13 +135,14 @@ int main(int argc, char** argv) {
         if (a == "--symbols")     symbols_path = v;
         else if (a == "--out")    out = v;
         else if (a == "--md5")    md5 = v;
+        else if (a == "--md5-check") md5_check = v;
         else if (a == "--commit") commit = v;
         else if (a == "--log")    log_path = v;
         else return usage();
     }
     if (data.empty() || symbols_path.empty() || out.empty()) return usage();
     const std::string data_name = data.substr(data.find_last_of('/') + 1);
-    if ((data_name + md5 + commit).find_first_of("\"\\") != std::string::npos) return usage();
+    if ((data_name + md5 + md5_check + commit).find_first_of("\"\\") != std::string::npos) return usage();
 
     std::vector<std::string> symbols;
     std::ifstream            sf(symbols_path);
@@ -154,7 +167,7 @@ int main(int argc, char** argv) {
     int status = 0;
     for (const itch::SymbolRun& s : run.symbols) {
         const itch::Results& r = s.replayer->finish();
-        if (!write_json(out + "/" + s.symbol + ".json", data_name, md5, commit, run, s, r))
+        if (!write_json(out + "/" + s.symbol + ".json", data_name, md5, md5_check, commit, run, s, r))
             return 1;
         const itch::Tally c = r.continuous();
         std::printf("%-6s continuous executions %llu, agreed %llu, faults %llu\n",
