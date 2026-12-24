@@ -263,9 +263,13 @@ order for that size.
 | all | 164,997 | 160,454 | 97.246% | 2,251 | 2,292 | 0 |
 <!-- END generated -->
 
-The last three columns are the disagreements. None skipped a better price; all
-are about the queue at the best price. The engine ranks orders by when the
-feed displays them. Some orders received before the open are displayed at the
+<!-- BEGIN generated: itch-alone -->
+62,242 of the 164,997 executions had only one visible order at the best price, so agreement was certain there. Of the other 102,755, the engine agreed on 98,212 (95.57%).
+<!-- END generated -->
+
+The last three columns of the table are the disagreements. None skipped a
+better price; all are about the queue at the best price. The engine ranks
+orders by when the feed displays them. Some orders received before the open are displayed at the
 opening cross or just after it, and NASDAQ traded them ahead of orders
 displayed sooner. Others traded at a better price than the one they
 displayed. The engine never differed from a separate reference book built

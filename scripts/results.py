@@ -299,6 +299,23 @@ def itch_agreement():
         *itch_rows(itch_load(), row)]) + "\n"
 
 
+def itch_alone():
+    """Agreement with the executions that could not disagree taken out."""
+    ex = [r["executions"]["continuous"] for r in itch_load()]
+    # With one visible order at the best price, the only ways to disagree are
+    # a better price being skipped or an order the engine does not hold. The
+    # sentence below is true only while neither happened.
+    behind = {"behind_traded_at_better_price", "behind_received_earlier", "behind_other"}
+    if any(n for c in ex for reason, n in c["disagreed"].items() if reason not in behind):
+        sys.exit("itch-alone: some disagreements are not about the queue")
+    checked, agreed, alone = (sum(c[k] for c in ex)
+                              for k in ("checked", "agreed", "alone_at_best_price"))
+    rest, rest_agreed = checked - alone, agreed - alone
+    return (f"{alone:,} of the {checked:,} executions had only one visible order at the best "
+            f"price, so agreement was certain there. Of the other {rest:,}, the engine agreed "
+            f"on {rest_agreed:,} ({down(100.0 * rest_agreed / rest, 2)}%).\n")
+
+
 def itch_receipt():
     def row(name, e):
         c = e["continuous"]
@@ -376,7 +393,8 @@ def itch_source():
             f"{r['file_messages']['total']:,} messages, replayed at commit `{r['commit']}`.\n")
 
 
-BLOCKS = {"itch-agreement": itch_agreement, "itch-receipt": itch_receipt,
+BLOCKS = {"itch-agreement": itch_agreement, "itch-alone": itch_alone,
+          "itch-receipt": itch_receipt,
           "itch-phases": itch_phases, "itch-books": itch_books,
           "itch-examples": itch_examples, "itch-source": itch_source,
           "headline": headline, "operations": operations,
