@@ -143,6 +143,26 @@ public:
         return written;
     }
 
+    // Id of the order that trades next on `side`: the oldest at the best
+    // price. 0 when the side is empty.
+    OrderId front(Side side) const {
+        const Price px = side == Side::Bid ? bids_.best() : asks_.best();
+        if (px == kNoPrice) return 0;
+        return (side == Side::Bid ? bids_.at(px) : asks_.at(px)).head->id;
+    }
+
+    // Calls f(id, price, qty) for every resting order on `side` in priority
+    // order: best price first, oldest first within a price.
+    template <class F>
+    void for_each_order(Side side, F&& f) const {
+        auto walk = [&](const auto& ladder) {
+            for (Price px = ladder.best(); px != kNoPrice; px = ladder.scan_worse(px))
+                for (const Order* o = ladder.at(px).head; o != nullptr; o = o->next)
+                    f(o->id, px, o->qty);
+        };
+        if (side == Side::Bid) walk(bids_); else walk(asks_);
+    }
+
     // Full structural audit for tests, O(band + resting orders). Returns
     // nullptr or a description of the first violation.
     const char* check_invariants() const {
