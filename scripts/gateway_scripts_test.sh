@@ -46,6 +46,9 @@ esac
 echo "\$2" > "$T/done.tmp"; mv "$T/done.tmp" "$T/done"
 STUB
 chmod +x "$T"/bin/cmake "$T"/*/gateway "$T/slow/order_client"
+printf '#!/bin/bash\necho '"'"'{"cpu_idle_pct": 97.5, "load_average_1m": 1.5, "power_source": "AC Power"}'"'"'\n' > "$T/pre"
+chmod +x "$T/pre"
+export PRE_RUN="$T/pre"
 export PYTHONDONTWRITEBYTECODE=1 PATH="$T/bin:$PATH" RUNS=2 CLIENTS="1 8" RATES=100
 
 scripts/gateway_load.sh "$BATCH" "before=$T/slow" "after=$T/quick" > "$T/out" || { cat "$T/out"; fail "load script"; }
@@ -54,10 +57,15 @@ scripts/gateway_load.sh "$BATCH" "before=$T/slow" "after=$T/quick" > "$T/out" ||
 echo "after A stub change." > "results/$BATCH/notes.txt"
 table() { python3 -c 'import sys; sys.path.insert(0, "scripts"); import results; print(results.gateway(sys.argv[1]))' "$1"; }
 table "$BATCH" > "$T/table"
-grep -qF "| A stub change. | 8 clients, orders/s | 1,000 (1,000 to 1,000) | 2,000 (2,000 to 2,000) | better |" "$T/table" || { cat "$T/table"; fail "closed-loop row"; }
-grep -qF "| 100 orders/s offered, p99 | unanswered (unanswered to unanswered) | 50.5 us (50.5 us to 50.5 us) | better |" "$T/table" || { cat "$T/table"; fail "open-loop row"; }
+grep -qF "| A stub change. | 8 clients, orders/s | 1,000 (1,000 to 1,000) | 2,000 (2,000 to 2,000) | +100.0% | better |" "$T/table" || { cat "$T/table"; fail "closed-loop row"; }
+grep -qF "| 100 orders/s offered, p99 | unanswered (unanswered to unanswered) | 50.5 us (50.5 us to 50.5 us) | none | better |" "$T/table" || { cat "$T/table"; fail "open-loop row"; }
 grep -qF "\`$BATCH\`: meets the rule" "$T/table" || fail "keep rule"
 grep -qF "0 in all 12 runs" "$T/table" || fail "disconnect line"
+grep -qF "CPU idle 97.5% to 97.5%, AC Power" "$T/table" || fail "machine state before each run"
+# The same batch as its own noise: no change is larger than the noise.
+python3 -c 'import sys; sys.path.insert(0, "scripts"); import results; print(results.gateway(*sys.argv[1:]))' \
+    "noise=$BATCH" "$BATCH" > "$T/noise"
+[ "$(grep -c "| +100.0% | within noise |" "$T/noise")" -eq 2 ] || { cat "$T/noise"; fail "noise limit"; }
 # One slow run among the changed runs is enough to lose the rule.
 python3 - "results/$BATCH/gateway.jsonl" <<'PY'
 import json, sys

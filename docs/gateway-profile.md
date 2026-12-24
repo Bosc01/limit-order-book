@@ -7,7 +7,7 @@ Written before any change to the gateway. The profiles are of commit
 
 Ubuntu 24.04 (Linux 6.8, aarch64) in a Lima virtual machine with 8 vCPUs on
 an Apple M5, not real Linux hardware. The Mac was on battery and not idle:
-other programs used about a third of its CPU before the runs. The VM exposes
+other programs were running, and how busy they kept it was not saved. The VM exposes
 no hardware counters, so `perf` samples on a timer (`cpu-clock`, 999 Hz). A
 timer cannot fire while the kernel has interrupts off. That time is charged
 to the instruction that turns them back on, so read the kernel's wakeup cost
@@ -93,3 +93,24 @@ The rule for keeping a change is the one this repo already uses: every run
 must beat every run of the version before it. Here that must hold at 8, 32,
 and 128 clients, and no load point may be worse by the same test. The
 open-loop rates are 50,000, 80,000, and 100,000 orders/s, fixed now.
+
+## How each change is judged
+
+Written on 24 December 2026, before any of the runs it covers.
+
+* Each batch alternates two builds, 5 runs each at 1, 8, 32 and 128
+  closed-loop clients, then at 50,000, 80,000 and 100,000 orders/s offered
+  by 32 clients. Runs last 5 s after a 1 s warmup, against a fresh gateway.
+  One build of the client drives every version.
+* A batch starts only when the Mac is on AC power, at least 90% idle, with a
+  1-minute load average of at most 3: the limits of
+  `scripts/quiet_baseline.sh`. CPU idle, load average, and power source are
+  saved before every run. A later run waits until the Mac is 90% idle again,
+  but its load average is only recorded, since the batch itself raises it.
+* The first batch is the unchanged gateway against itself. The gap between
+  its two medians at a load point is the noise there. A change in the median
+  no larger than that is reported as no measurable difference.
+* A larger change counts as better or worse only if the two ranges do not
+  overlap: every run of one build beats every run of the other.
+* A change helped if it is better at 8, 32 and 128 clients and worse at no
+  load point. Only changes that helped are combined.

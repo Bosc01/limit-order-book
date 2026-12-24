@@ -288,7 +288,19 @@ def gateway_range(loop, xs):
     return f"{show(statistics.median(xs))} ({show(min(xs))} to {show(max(xs))})"
 
 
-def gateway_verdict(loop, b, c):
+# The change in the median, in percent of the build before. None where a
+# median fell among orders never answered.
+def gateway_change(b, c):
+    b, c = statistics.median(b), statistics.median(c)
+    return None if math.inf in (b, c) else 100 * (c - b) / b
+
+
+# noise is the change measured between two builds of one commit at the same
+# load. A change no larger than that is not called a difference.
+def gateway_verdict(loop, b, c, noise=None):
+    change = gateway_change(b, c)
+    if None not in (noise, change) and abs(change) <= abs(noise):
+        return "within noise"
     if loop == "open":
         b, c = [-x for x in b], [-x for x in c]
     if min(c) > max(b):
@@ -301,14 +313,18 @@ def gateway_verdict(loop, b, c):
 # Each batch compares its first entry with its last. A change meets the rule
 # when every run beats every run of the build before it at each closed-loop
 # point of 8 clients or more, where throughput levels off, and no point of
-# either kind is worse by the same test.
+# either kind is worse by the same test. An argument noise=BATCH names a batch
+# of one commit against itself, which sets the smallest change called real.
 def gateway(*batches):
     table = [
-        "| batch | change | load | before | after | verdict |",
-        "|---|---|---|---|---|---|",
+        "| batch | change | load | before | after | change in median | verdict |",
+        "|---|---|---|---|---|--:|---|",
     ]
     conditions, rules, total = [], [], 0
+    noise = {}
     for batch in batches:
+        is_noise = batch.startswith("noise=")
+        batch = batch.removeprefix("noise=")
         rows, builds, notes, m = gateway_load(batch)
         total += len(rows)
         before, after = builds[0][0], builds[-1][0]
@@ -319,13 +335,19 @@ def gateway(*batches):
             b = gateway_values(rows, before, point)
             what = (f"{clients} clients, orders/s" if loop == "closed" else
                     f"{rate:,} orders/s offered, p99")
-            cells = ["", ""]
+            cells = ["", "", ""]
             if before != after:
                 c = gateway_values(rows, after, point)
-                verdicts[point] = gateway_verdict(loop, b, c)
-                cells = [gateway_range(loop, c), verdicts[point]]
+                change = gateway_change(b, c)
+                if is_noise:
+                    noise[point] = change
+                    verdict = "same code"
+                else:
+                    verdict = verdicts[point] = gateway_verdict(loop, b, c, noise.get(point))
+                cells = [gateway_range(loop, c),
+                         "none" if change is None else f"{change:+.1f}%", verdict]
             table.append(f"| `{batch}` | {notes.get(after, '')} | {what} | "
-                         f"{gateway_range(loop, b)} | {cells[0]} | {cells[1]} |")
+                         f"{gateway_range(loop, b)} | {' | '.join(cells)} |")
         if verdicts:
             plateau = [v for (loop, n, _), v in verdicts.items() if loop == "closed" and n >= 8]
             met = (plateau and all(v == "better" for v in plateau)
@@ -342,6 +364,11 @@ def gateway(*batches):
             f"* `{batch}`: {commits}; {m['cpu'] or 'unknown CPU'}, {m['logical_cpus']} logical "
             f"CPUs, {m['kernel']}, {where}{host}; {m['duration_s']:g} s per run after "
             f"{m['warmup_s']:g} s warmup; load average {min(loads_1m):.2f} to {max(loads_1m):.2f}.")
+        pre = [r["pre_run"] for r in rows if "pre_run" in r]
+        if pre:
+            idle = [p["cpu_idle_pct"] for p in pre]
+            conditions[-1] += (f" Host before each run: CPU idle {min(idle):.1f}% to {max(idle):.1f}%, "
+                               f"{', '.join(sorted({p['power_source'] for p in pre}))}.")
     return "\n".join(table + [""] + rules + conditions + [
         f"* Resting orders after disconnect: 0 in all {total} runs."]) + "\n"
 

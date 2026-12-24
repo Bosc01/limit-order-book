@@ -16,6 +16,8 @@
 #   scripts/gateway_load.sh gateway-try-x before=../old/build after=build
 # RUNS (5), WARMUP (1), DURATION (5), CLIENTS, RATES and OPEN_CLIENTS
 # override the defaults. In a VM, set HOST_NOTE to describe the host.
+# PRE_RUN is a command run before each run; the JSON object it prints is
+# saved with that run as "pre_run", for machine state the VM cannot see.
 set -eu
 [ $# -ge 2 ] || { sed -n 2,21p "$0"; exit 1; }
 BATCH="$1"; shift
@@ -81,9 +83,10 @@ PY
 
 # One run: $1 entry index, $2 run, $3 loop, $4 clients, $5 rate (open only).
 run_one() {
-    local log="$TMP/gateway.log" name="${names[$1]}" load line canceled resting
+    local log="$TMP/gateway.log" name="${names[$1]}" load line canceled resting pre=""
     local args=(--clients "$4" --warmup "$WARMUP" --seconds "$DURATION" --seed "$SEED" --port "$PORT")
     [ "$3" = closed ] || args+=(--rate "$5")
+    [ -z "${PRE_RUN:-}" ] || pre="$($PRE_RUN)"
     load="$(uptime | sed 's/.*load average[s]*: *//; s/[, ].*//')"
     : > "$log" # exists before the background gateway's redirect runs
     "${builds[$1]}/gateway" --port "$PORT" --udp-port "$UDP_PORT" > "$log" 2>&1 &
@@ -99,15 +102,17 @@ run_one() {
     echo "$name run $2 of $RUNS: $line canceled=$canceled resting_after=$resting"
     [ "$resting" = 0 ] || { echo "FAIL: $resting orders left resting after disconnect"; cat "$log"; exit 1; }
     [ "$canceled" -gt 0 ] || { echo "FAIL: nothing rested at disconnect, so the check proved nothing"; exit 1; }
-    python3 - "$name" "$2" "$3" "$load" "$canceled" "$resting" "$line" \
+    python3 - "$name" "$2" "$3" "$load" "$canceled" "$resting" "$line" "$pre" \
         >> "$OUT/gateway.jsonl" <<'PY'
 import json, sys
-name, run, loop, load, canceled, resting, line = sys.argv[1:]
+name, run, loop, load, canceled, resting, line, pre = sys.argv[1:]
 row = {"entry": name, "run": int(run), "loop": loop, "load_average_1m": float(load),
        "canceled_on_disconnect": int(canceled), "resting_after": int(resting)}
 for field in line.split()[1:]:
     key, _, value = field.partition("=")
     row[key] = None if value == "none" else float(value) if "." in value else int(value)
+if pre:
+    row["pre_run"] = json.loads(pre)
 print(json.dumps(row))
 PY
 }
