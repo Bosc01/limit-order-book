@@ -1,0 +1,51 @@
+name: Deploy demo
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build the engine for the browser
+        run: pip install ziglang==0.17.1 && ./demo/build.sh
+      - name: Browser build matches the native build
+        run: |
+          c++ -std=c++20 -O3 -Iinclude -Ibench demo/check.cpp -o /tmp/check
+          node demo/test.mjs /tmp/check
+      - name: Collect the page
+        run: mkdir site && cp demo/index.html demo/style.css demo/app.js demo/engine.js demo/engine.wasm demo/icon.svg site/
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # A new artifact can take a while to be listed, and deploy-pages fails if
+      # it looks too early: https://github.com/actions/deploy-pages/issues/451
+      - name: Wait for the artifact to be listed
+        run: sleep 90
+      - id: deployment
+        uses: actions/deploy-pages@v5

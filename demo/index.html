@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Limit order book, live in your browser</title>
+    <meta name="description" content="A C++20 matching engine compiled to WebAssembly. Watch it match made-up orders, then add your own." />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Limit order book</h1>
+      <p>
+        This is the C++ matching engine from
+        <a href="https://github.com/Bosc01/limit-order-book">this repository</a>, running in your
+        browser. The orders are made up. Add your own and watch it wait its turn.
+      </p>
+    </header>
+
+    <p id="problem" role="alert" hidden></p>
+
+    <div class="controls">
+      <button id="play" type="button">Pause</button>
+      <button id="next" type="button">Next order</button>
+      <label>
+        Speed
+        <select id="speed">
+          <option value="3">3 orders a second</option>
+          <option value="30" selected>30 orders a second</option>
+          <option value="1000">1,000 orders a second</option>
+          <option value="100000">100,000 orders a second</option>
+        </select>
+      </label>
+    </div>
+    <p id="story" class="story"></p>
+
+    <main>
+      <section class="book" aria-labelledby="book-title">
+        <h2 id="book-title">Order book</h2>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Price</th>
+              <th scope="col">Shares</th>
+              <th scope="col">Orders</th>
+            </tr>
+          </thead>
+          <tbody id="asks"></tbody>
+          <tbody>
+            <tr class="spread">
+              <td colspan="3" id="spread"></td>
+            </tr>
+          </tbody>
+          <tbody id="bids"></tbody>
+        </table>
+      </section>
+
+      <section class="mine" aria-labelledby="mine-title">
+        <h2 id="mine-title">Your orders</h2>
+        <form id="order">
+          <fieldset>
+            <legend>Side</legend>
+            <label><input type="radio" name="side" value="0" checked /> Buy</label>
+            <label><input type="radio" name="side" value="1" /> Sell</label>
+          </fieldset>
+          <label>Shares <input id="qty" type="number" min="1" max="9999" value="100" required /></label>
+          <label>Price <input id="price" type="number" min="0.01" max="327.67" step="0.01" required /></label>
+          <div class="send">
+            <button type="submit" value="limit">Place at this price</button>
+            <button type="submit" value="market" formnovalidate>Trade now at market</button>
+          </div>
+        </form>
+        <ul id="own"></ul>
+      </section>
+
+      <section class="tape" aria-labelledby="tape-title">
+        <h2 id="tape-title">Trades</h2>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Price</th>
+              <th scope="col">Shares</th>
+              <th scope="col">Started by</th>
+            </tr>
+          </thead>
+          <tbody id="trades"></tbody>
+        </table>
+      </section>
+    </main>
+
+    <section class="bench" aria-labelledby="bench-title">
+      <h2 id="bench-title">How fast is it on your device?</h2>
+      <p>This runs 1,000,000 made-up orders and cancels five times and shows the middle result.</p>
+      <button id="run" type="button">Run the speed test</button>
+      <p id="speed-result" role="status"></p>
+    </section>
+
+    <section class="notes" aria-labelledby="notes-title">
+      <h2 id="notes-title">What you are looking at</h2>
+      <dl>
+        <dt>Best price first, then oldest first</dt>
+        <dd>A new order trades with the best price on the other side. At one price, the order that has waited longest trades first.</dd>
+        <dt>Is it the same engine?</dt>
+        <dd>Yes. The page uses the same C++ files. A test runs 3,000,000 orders through this build and the normal one, and every trade and the final book must match.</dd>
+        <dt>Is this real market data?</dt>
+        <dd>No. The repository also replays a real NASDAQ day and <a href="https://github.com/Bosc01/limit-order-book#against-nasdaq">reports how often it agrees</a>.</dd>
+      </dl>
+      <p><a href="https://github.com/Bosc01/limit-order-book">Code, design, and every benchmark on GitHub</a></p>
+    </section>
+  </body>
+</html>
