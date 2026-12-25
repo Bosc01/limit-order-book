@@ -2,6 +2,10 @@
 
 [![ci](https://github.com/Bosc01/limit-order-book/actions/workflows/ci.yml/badge.svg)](https://github.com/Bosc01/limit-order-book/actions/workflows/ci.yml)
 
+**[Try it in your browser](https://bosc01.github.io/limit-order-book/).** The same
+C++ files, compiled to WebAssembly, match made-up orders live. Add an order and
+watch it wait its turn.
+
 A price-time priority matching engine for one instrument, in C++20, with a
 TCP order gateway and a UDP market data feed. I wrote it to learn how
 exchange matching engines are built. Each optimization is kept as its own
@@ -388,6 +392,15 @@ engine per thread), `--pool SLOTS` and `--idmap SLOTS` (final engine
 capacity), `--label STR`, `--csv PATH`, and `--json PATH`. The JSON holds
 the whole run: machine, compiler, flags, load, timer resolution, both
 throughputs, allocations, and percentiles per operation type.
+
+Browser demo (needs `pip install ziglang==0.17.1` and Node):
+
+```
+./demo/build.sh
+c++ -std=c++20 -O3 -Iinclude -Ibench demo/check.cpp -o /tmp/check
+node demo/test.mjs /tmp/check     # same trades as the native build
+python3 -m http.server -d demo    # then open http://localhost:8000
+```
 
 ## Layout
 

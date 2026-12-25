@@ -33,6 +33,20 @@ jobs:
       - name: Property and differential tests catch broken engines
         run: ./scripts/mutation_check.sh
 
+  demo:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build the engine for the browser
+        run: pip install ziglang==0.17.1 && ./demo/build.sh
+      - name: Browser build matches the native build
+        run: |
+          c++ -std=c++20 -O3 -Iinclude -Ibench demo/check.cpp -o /tmp/check
+          node demo/test.mjs /tmp/check
+
   ubsan:
     runs-on: ubuntu-24.04
     steps:
